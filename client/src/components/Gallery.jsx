@@ -1,0 +1,281 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Virtuoso } from 'react-virtuoso';
+import { api, downloadZip, thumbUrl } from '../api.js';
+import { dayLabel, duration, plural } from '../lib/format.js';
+import { Empty, Icon, Spinner, useToast } from './ui.jsx';
+import Viewer from './Viewer.jsx';
+
+const GAP = 3;
+
+function useWidth(ref) {
+  const [w, setW] = useState(0);
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    const ro = new ResizeObserver(([e]) => setW(Math.floor(e.contentRect.width)));
+    ro.observe(ref.current);
+    setW(ref.current.clientWidth);
+    return () => ro.disconnect();
+  }, [ref]);
+  return w;
+}
+
+function Tile({ item, size, selected, selectMode, onClick, onLongPress }) {
+  const [loaded, setLoaded] = useState(false);
+  const [broken, setBroken] = useState(false);
+  const timer = useRef();
+  const pending = item.status === 'processing' || !item.hasThumb;
+  return (
+    <button
+      className={`tile ${selected ? 'selected' : ''} ${selectMode ? 'selecting' : ''}`}
+      style={{ width: size, height: size }}
+      onClick={onClick}
+      onContextMenu={(e) => {
+        if (!selectMode) {
+          e.preventDefault();
+          onLongPress();
+        }
+      }}
+      onTouchStart={() => (timer.current = setTimeout(onLongPress, 450))}
+      onTouchEnd={() => clearTimeout(timer.current)}
+      onTouchMove={() => clearTimeout(timer.current)}
+      aria-label={`${item.kind} ${item.takenAt || ''}`}
+      aria-pressed={selectMode ? selected : undefined}
+    >
+      {pending || broken ? (
+        <span className="tile-placeholder">
+          {item.status === 'processing' ? <Spinner size={18} /> : <Icon name={item.kind === 'video' ? 'video' : 'photos'} size={26} />}
+        </span>
+      ) : (
+        <img src={thumbUrl(item.id)} alt="" loading="lazy" decoding="async" className={loaded ? 'loaded' : ''} onLoad={() => setLoaded(true)} onError={() => setBroken(true)} draggable="false" />
+      )}
+      {item.kind === 'video' && (
+        <span className="tile-badge">
+          <Icon name="play" size={11} /> {duration(item.duration)}
+        </span>
+      )}
+      {selectMode && (
+        <span className="tile-check" aria-hidden="true">
+          {selected && <Icon name="check" size={14} strokeWidth={3} />}
+        </span>
+      )}
+    </button>
+  );
+}
+
+export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle = 'No photos yet', emptyBody, archived }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const wrap = useRef();
+  const width = useWidth(wrap);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState(() => new Set());
+  const [viewerIndex, setViewerIndex] = useState(null);
+
+  const clean = Object.fromEntries(Object.entries(filters).filter(([, v]) => v));
+  const qs = new URLSearchParams(clean).toString();
+  const { day: _day, ...noDay } = clean;
+
+  const mediaQ = useInfiniteQuery({
+    queryKey: ['media', tripId, clean],
+    queryFn: ({ pageParam }) => api.get(`/api/trips/${tripId}/media?${qs}&limit=300${pageParam ? `&cursor=${pageParam}` : ''}`),
+    initialPageParam: null,
+    getNextPageParam: (last) => last.nextCursor,
+    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some((i) => i.status === 'processing')) ? 3000 : false),
+  });
+  const daysQ = useQuery({
+    queryKey: ['days', tripId, noDay],
+    queryFn: () => api.get(`/api/trips/${tripId}/days?${new URLSearchParams(noDay)}`),
+  });
+  const dayCounts = useMemo(() => Object.fromEntries((daysQ.data?.days || []).map((d) => [d.day, d.n])), [daysQ.data]);
+
+  const items = useMemo(() => mediaQ.data?.pages.flatMap((p) => p.items) || [], [mediaQ.data]);
+  const indexOf = useMemo(() => new Map(items.map((it, i) => [it.id, i])), [items]);
+
+  const cols = width ? Math.max(3, Math.min(10, Math.floor(width / (width < 600 ? 112 : 168)))) : 4;
+  const tile = width ? (width - GAP * (cols - 1)) / cols : 100;
+
+  const rows = useMemo(() => {
+    const out = [];
+    let day = null;
+    let row = null;
+    for (const it of items) {
+      if (it.day !== day) {
+        day = it.day;
+        out.push({ type: 'header', key: `h-${day}`, day });
+        row = null;
+      }
+      if (!row || row.items.length === cols) {
+        row = { type: 'row', key: `r-${it.id}`, items: [] };
+        out.push(row);
+      }
+      row.items.push(it);
+    }
+    return out;
+  }, [items, cols]);
+
+  useEffect(() => {
+    if (!selectMode) setSelected(new Set());
+  }, [selectMode]);
+
+  const toggle = useCallback((id) => {
+    setSelected((s) => {
+      const n = new Set(s);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
+  }, []);
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['media', tripId] });
+    qc.invalidateQueries({ queryKey: ['days', tripId] });
+    qc.invalidateQueries({ queryKey: ['trip', tripId] });
+    qc.invalidateQueries({ queryKey: ['people', tripId] });
+  };
+
+  const selectedItems = items.filter((i) => selected.has(i.id));
+  const canDeleteSel = !archived && selectedItems.length > 0 && (role === 'admin' || (role === 'editor' && selectedItems.every((i) => i.uploaderId === userId)));
+
+  async function deleteSelected() {
+    if (!confirm(`Delete ${plural(selectedItems.length, 'item')}? Originals move to the owner's Drive trash.`)) return;
+    const r = await api.post(`/api/trips/${tripId}/media/delete`, { ids: [...selected] });
+    toast(`Deleted ${plural(r.deleted, 'item')}${r.skipped ? ` (${r.skipped} not yours)` : ''}`);
+    setSelectMode(false);
+    refresh();
+  }
+
+  async function setCover() {
+    await api.patch(`/api/trips/${tripId}`, { coverMediaId: [...selected][0] });
+    toast('Cover updated');
+    setSelectMode(false);
+    qc.invalidateQueries({ queryKey: ['trips'] });
+    qc.invalidateQueries({ queryKey: ['trip', tripId] });
+  }
+
+  if (mediaQ.isLoading) {
+    return (
+      <div className="gallery-loading" ref={wrap}>
+        {Array.from({ length: 12 }, (_, i) => (
+          <div key={i} className="skeleton" />
+        ))}
+      </div>
+    );
+  }
+  if (mediaQ.error) return <p className="error-text">{mediaQ.error.message}</p>;
+  if (!items.length) {
+    return (
+      <div ref={wrap}>
+        <Empty title={emptyTitle}>{emptyBody}</Empty>
+      </div>
+    );
+  }
+
+  return (
+    <div className="gallery" ref={wrap}>
+      <div className="gallery-tools">
+        <span className="muted">{plural(daysQ.data?.total ?? items.length, 'item')}</span>
+        <button className={`btn btn-sm ${selectMode ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setSelectMode((s) => !s)}>
+          <Icon name="select" size={16} /> {selectMode ? 'Done' : 'Select'}
+        </button>
+      </div>
+      {width > 0 && (
+        <Virtuoso
+          useWindowScroll
+          data={rows}
+          increaseViewportBy={{ top: 600, bottom: 1200 }}
+          computeItemKey={(_, r) => r.key}
+          endReached={() => mediaQ.hasNextPage && !mediaQ.isFetchingNextPage && mediaQ.fetchNextPage()}
+          itemContent={(_, r) =>
+            r.type === 'header' ? (
+              <div className="day-head">
+                <div>
+                  <strong>{dayLabel(r.day)}</strong>
+                  {dayCounts[r.day] != null && <span className="muted"> · {dayCounts[r.day]}</span>}
+                </div>
+                {selectMode ? (
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => {
+                      const dayIds = items.filter((i) => i.day === r.day).map((i) => i.id);
+                      setSelected((s) => {
+                        const all = dayIds.every((id) => s.has(id));
+                        const n = new Set(s);
+                        dayIds.forEach((id) => (all ? n.delete(id) : n.add(id)));
+                        return n;
+                      });
+                    }}
+                  >
+                    Select day
+                  </button>
+                ) : (
+                  <button className="btn btn-xs btn-ghost" onClick={() => downloadZip(tripId, { ...noDay, day: r.day })} title="Download this day as a zip">
+                    <Icon name="download" size={14} /> Day
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid-row" style={{ gap: GAP, marginBottom: GAP }}>
+                {r.items.map((it) => (
+                  <Tile
+                    key={it.id}
+                    item={it}
+                    size={tile}
+                    selected={selected.has(it.id)}
+                    selectMode={selectMode}
+                    onClick={() => (selectMode ? toggle(it.id) : setViewerIndex(indexOf.get(it.id)))}
+                    onLongPress={() => {
+                      setSelectMode(true);
+                      setSelected(new Set([it.id]));
+                    }}
+                  />
+                ))}
+              </div>
+            )
+          }
+          components={{
+            Footer: () => (mediaQ.isFetchingNextPage ? <div className="center pad"><Spinner size={20} /></div> : <div style={{ height: 96 }} />),
+          }}
+        />
+      )}
+
+      {selectMode && (
+        <div className="selbar">
+          <span>{selected.size ? `${selected.size} selected` : 'Tap to select'}</span>
+          <div className="selbar-actions">
+            <button className="btn btn-sm" disabled={!selected.size} onClick={() => downloadZip(tripId, { ids: [...selected] })}>
+              <Icon name="download" size={16} /> Download
+            </button>
+            {role === 'admin' && selected.size === 1 && !archived && (
+              <button className="btn btn-sm" onClick={setCover}>
+                <Icon name="star" size={16} /> Cover
+              </button>
+            )}
+            {canDeleteSel && (
+              <button className="btn btn-sm btn-danger" onClick={deleteSelected}>
+                <Icon name="trash" size={16} /> Delete
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {viewerIndex != null && items[viewerIndex] && (
+        <Viewer
+          items={items}
+          index={viewerIndex}
+          onIndex={(i) => {
+            setViewerIndex(i);
+            if (i > items.length - 10 && mediaQ.hasNextPage) mediaQ.fetchNextPage();
+          }}
+          onClose={() => setViewerIndex(null)}
+          onDeleted={() => {
+            refresh();
+            if (items.length <= 1) setViewerIndex(null);
+            else if (viewerIndex >= items.length - 1) setViewerIndex(viewerIndex - 1);
+          }}
+          tripId={tripId}
+        />
+      )}
+    </div>
+  );
+}

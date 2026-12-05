@@ -1,0 +1,23 @@
+# HTTPS via automatic Let's Encrypt (NFR-S1). The app itself sets HSTS, CSP and the other headers.
+{$DOMAIN} {
+	# Caddy only compresses text-like types by default, so photos/videos pass through untouched.
+	encode zstd gzip
+
+	# Uploads arrive as 8 MB chunks; allow some headroom.
+	request_body {
+		max_size 16MB
+	}
+
+	reverse_proxy app:3000 {
+		flush_interval -1
+		transport http {
+			read_timeout 10m
+			write_timeout 30m
+		}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

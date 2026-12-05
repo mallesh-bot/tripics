@@ -1,0 +1,103 @@
+import { useEffect } from 'react';
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from './api.js';
+import { Avatar, Icon, Spinner } from './components/ui.jsx';
+import UploadPanel from './components/UploadPanel.jsx';
+import { uploader } from './lib/uploader.js';
+import { configureFaces } from './lib/faces.js';
+import Login from './pages/Login.jsx';
+import Trips from './pages/Trips.jsx';
+import Trip from './pages/Trip.jsx';
+import Join from './pages/Join.jsx';
+import Settings from './pages/Settings.jsx';
+import Privacy from './pages/Privacy.jsx';
+
+export function useMe() {
+  return useQuery({ queryKey: ['me'], queryFn: () => api.get('/api/me'), retry: false, staleTime: 60_000 });
+}
+
+function Shell({ me, children }) {
+  return (
+    <div className="app">
+      <header className="topbar">
+        <Link to="/" className="brand" aria-label="Tripics home">
+          <img src="/icon.svg" alt="" width="28" height="28" />
+          <span>Tripics</span>
+        </Link>
+        <nav className="topnav">
+          <Link to="/settings" className="iconbtn" aria-label="Settings" title="Settings">
+            <Avatar user={me.user} size={30} />
+          </Link>
+        </nav>
+      </header>
+      {me.user.isOwner && (me.driveNeedsReconnect || !me.driveConnected) && (
+        <div className="banner banner-danger">
+          <Icon name="alert" />
+          <span>{me.driveNeedsReconnect ? 'Google Drive disconnected. Uploads are paused.' : 'Connect Google Drive to start creating trips.'}</span>
+          <Link to="/settings" className="btn btn-sm btn-light">
+            {me.driveNeedsReconnect ? 'Reconnect Drive' : 'Connect Drive'}
+          </Link>
+        </div>
+      )}
+      {me.devMode && <div className="devflag" title="Dev mode: email sign-in and local storage. Do not expose publicly.">DEV</div>}
+      <main>{children}</main>
+      <UploadPanel />
+    </div>
+  );
+}
+
+export default function App() {
+  const location = useLocation();
+  const qc = useQueryClient();
+  const meQ = useMe();
+
+  useEffect(() => {
+    if (!meQ.data) return;
+    configureFaces(meQ.data.faces);
+    uploader.onItemDone((item) => {
+      qc.invalidateQueries({ queryKey: ['media', item.tripId] });
+      qc.invalidateQueries({ queryKey: ['days', item.tripId] });
+      qc.invalidateQueries({ queryKey: ['trip', item.tripId] });
+      qc.invalidateQueries({ queryKey: ['trips'] });
+      setTimeout(() => qc.invalidateQueries({ queryKey: ['media', item.tripId] }), 2500); // thumbnails land shortly after
+      setTimeout(() => qc.invalidateQueries({ queryKey: ['people', item.tripId] }), 3000);
+    });
+    uploader.restore();
+  }, [Boolean(meQ.data)]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const publicRoutes = ['/login', '/privacy'];
+  if (publicRoutes.includes(location.pathname)) {
+    return (
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/privacy" element={<Privacy />} />
+      </Routes>
+    );
+  }
+  if (meQ.isLoading) return <div className="center-screen"><Spinner /></div>;
+  if (meQ.error?.status === 401) {
+    if (location.pathname.startsWith('/join/')) return <Join signedOut />;
+    return <Navigate to={`/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
+  if (meQ.error) {
+    return (
+      <div className="center-screen">
+        <p>Could not reach Tripics. {meQ.error.message}</p>
+        <button className="btn" onClick={() => meQ.refetch()}>Try again</button>
+      </div>
+    );
+  }
+
+  return (
+    <Shell me={meQ.data}>
+      <Routes>
+        <Route path="/" element={<Trips />} />
+        <Route path="/t/:tripId/*" element={<Trip />} />
+        <Route path="/join/:token" element={<Join />} />
+        <Route path="/settings" element={<Settings />} />
+        <Route path="*" element={<div className="page"><h1>Not found</h1><Link to="/">Back to trips</Link></div>} />
+      </Routes>
+    </Shell>
+  );
+}

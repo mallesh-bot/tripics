@@ -1,0 +1,39 @@
+# On the VM:  docker compose pull && docker compose up -d
+services:
+  app:
+    image: ${TRIPICS_IMAGE:-ghcr.io/your-github-user/tripics:latest}
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      PORT: 3000
+      DEV_MODE: "0"
+      STORAGE: drive
+    volumes:
+      - ./data/db:/data/db
+      - ./data/thumbs:/data/thumbs
+      - ./data/faces:/data/faces
+      - ./data/tmp:/data/tmp
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env, e.g. tripics.duckdns.org}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

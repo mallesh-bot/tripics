@@ -1,0 +1,26 @@
+{
+  "name": "tripics",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private trip albums: everyone uploads originals into the owner's Google Drive, with faces grouped into people.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "node --watch server/index.js",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "archiver": "^7.0.1",
+    "exifr": "^7.1.3",
+    "express": "^5.1.0",
+    "file-type": "^21.0.0",
+    "google-auth-library": "^10.1.0",
+    "heic-convert": "^2.1.0",
+    "sharp": "^0.34.3"
+  }
+}

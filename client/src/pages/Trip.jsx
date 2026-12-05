@@ -1,0 +1,298 @@
+import { useEffect, useRef, useState } from 'react';
+import { NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, downloadZip, thumbUrl } from '../api.js';
+import { useMe } from '../App.jsx';
+import Gallery from '../components/Gallery.jsx';
+import { Field, Icon, Menu, Modal, Spinner, useToast } from '../components/ui.jsx';
+import { bytes, dateRange, plural } from '../lib/format.js';
+import { filesFromDrop, uploader } from '../lib/uploader.js';
+import { TripForm } from './Trips.jsx';
+import { PeopleTab, PersonView } from './TripPeople.jsx';
+import MembersTab from './TripMembers.jsx';
+
+export function useTrip(tripId) {
+  return useQuery({ queryKey: ['trip', tripId], queryFn: () => api.get(`/api/trips/${tripId}`) });
+}
+
+function Filters({ tripId, uploaders, value, onChange }) {
+  const people = useQuery({ queryKey: ['people', tripId, false], queryFn: () => api.get(`/api/trips/${tripId}/people`) });
+  const days = useQuery({ queryKey: ['days', tripId, {}], queryFn: () => api.get(`/api/trips/${tripId}/days`) });
+  const set = (k) => (e) => onChange({ ...value, [k]: e.target.value });
+  const active = Object.values(value).some(Boolean);
+  return (
+    <div className="filters">
+      <select className="select" value={value.kind || ''} onChange={set('kind')} aria-label="Media type">
+        <option value="">Photos &amp; videos</option>
+        <option value="photo">Photos</option>
+        <option value="video">Videos</option>
+      </select>
+      <select className="select" value={value.uploader || ''} onChange={set('uploader')} aria-label="Uploader">
+        <option value="">Everyone</option>
+        {uploaders.map((u) => (
+          <option key={u.id} value={u.id}>
+            {u.name} ({u.n})
+          </option>
+        ))}
+      </select>
+      {people.data?.people?.length > 0 && (
+        <select className="select" value={value.person || ''} onChange={set('person')} aria-label="Person">
+          <option value="">Any person</option>
+          {people.data.people.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.isMe ? 'Me' : p.name || `Unnamed (${p.count})`}
+            </option>
+          ))}
+        </select>
+      )}
+      {days.data?.days?.length > 1 && (
+        <select className="select" value={value.day || ''} onChange={set('day')} aria-label="Day">
+          <option value="">All days</option>
+          {days.data.days.map((d) => (
+            <option key={d.day} value={d.day}>
+              {d.day} ({d.n})
+            </option>
+          ))}
+        </select>
+      )}
+      {active && (
+        <button className="btn btn-sm btn-ghost" onClick={() => onChange({})}>
+          Clear
+        </button>
+      )}
+    </div>
+  );
+}
+
+function PhotosTab({ trip, role, uploaders, userId, onUpload }) {
+  const [params, setParams] = useSearchParams();
+  const filters = Object.fromEntries(['kind', 'uploader', 'person', 'day'].map((k) => [k, params.get(k) || '']));
+  const canUpload = role !== 'viewer' && !trip.archived;
+  return (
+    <>
+      {trip.itemCount > 0 && <Filters tripId={trip.id} uploaders={uploaders} value={filters} onChange={(f) => setParams(Object.fromEntries(Object.entries(f).filter(([, v]) => v)), { replace: true })} />}
+      <Gallery
+        tripId={trip.id}
+        role={role}
+        userId={userId}
+        filters={filters}
+        archived={trip.archived}
+        emptyTitle={Object.values(filters).some(Boolean) ? 'Nothing matches these filters' : 'No photos yet'}
+        emptyBody={
+          !Object.values(filters).some(Boolean) &&
+          (canUpload ? (
+            <>
+              <p>Drop photos and videos here, or pick them from your phone. They're stored in full original quality.</p>
+              <button className="btn btn-primary" onClick={onUpload}>
+                <Icon name="upload" size={18} /> Upload
+              </button>
+            </>
+          ) : (
+            <p>When members upload photos, they'll show up here.</p>
+          ))
+        }
+      />
+    </>
+  );
+}
+
+export default function Trip() {
+  const { tripId: tid } = useParams();
+  const tripId = Number(tid);
+  const me = useMe().data;
+  const qc = useQueryClient();
+  const nav = useNavigate();
+  const toast = useToast();
+  const tripQ = useTrip(tripId);
+  const fileInput = useRef();
+  const folderInput = useRef();
+  const [dragging, setDragging] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmName, setConfirmName] = useState('');
+
+  const trip = tripQ.data?.trip;
+  const role = trip?.role;
+  const canUpload = role && role !== 'viewer' && !trip.archived;
+
+  // Drag and drop anywhere on the page (desktop).
+  useEffect(() => {
+    if (!canUpload) return;
+    let depth = 0;
+    const enter = (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+      e.preventDefault();
+      depth++;
+      setDragging(true);
+    };
+    const leave = () => {
+      depth = Math.max(0, depth - 1);
+      if (!depth) setDragging(false);
+    };
+    const over = (e) => e.preventDefault();
+    const drop = async (e) => {
+      e.preventDefault();
+      depth = 0;
+      setDragging(false);
+      const files = await filesFromDrop(e.dataTransfer);
+      addFiles(files);
+    };
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
+    };
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function addFiles(list) {
+    const files = [...list];
+    const tooBig = files.filter((f) => f.size > me.maxFileBytes);
+    const ok = files.filter((f) => f.size <= me.maxFileBytes);
+    const n = uploader.add(tripId, ok);
+    if (tooBig.length) toast(`${plural(tooBig.length, 'file')} over ${bytes(me.maxFileBytes)} skipped`, 'error');
+    if (n) toast(`Uploading ${plural(n, 'file')}`);
+    else if (files.length && !tooBig.length) toast('No photos or videos found in that selection', 'error');
+  }
+
+  const update = useMutation({
+    mutationFn: (body) => api.patch(`/api/trips/${tripId}`, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['trip', tripId] });
+      qc.invalidateQueries({ queryKey: ['trips'] });
+      setEditing(false);
+    },
+    onError: (e) => toast(e.message, 'error'),
+  });
+
+  async function recluster() {
+    try {
+      const r = await api.post(`/api/trips/${tripId}/recluster`);
+      toast(`Regrouped ${plural(r.faces, 'face')} into ${plural(r.people, 'person', 'people')}`);
+      qc.invalidateQueries({ queryKey: ['people', tripId] });
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+  async function leave() {
+    if (!confirm(`Leave ${trip.name}? You'll need a new invite to come back.`)) return;
+    try {
+      await api.del(`/api/trips/${tripId}/members/${me.user.id}`);
+      qc.invalidateQueries({ queryKey: ['trips'] });
+      nav('/');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+  async function del() {
+    try {
+      await api.del(`/api/trips/${tripId}`, { confirm: confirmName });
+      qc.invalidateQueries({ queryKey: ['trips'] });
+      toast('Trip deleted. Originals are in the Drive trash.');
+      nav('/');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  if (tripQ.isLoading) return <div className="page"><Spinner /></div>;
+  if (tripQ.error) return <div className="page"><h1>Trip not found</h1><p className="muted">{tripQ.error.message}</p></div>;
+
+  return (
+    <div className="page page-trip">
+      <div className="trip-head">
+        {trip.coverMediaId && <img className="trip-head-cover" src={thumbUrl(trip.coverMediaId, 400)} alt="" />}
+        <div className="trip-head-text">
+          <h1>{trip.name}</h1>
+          <p className="muted small">
+            {[dateRange(trip.startDate, trip.endDate), plural(trip.itemCount, 'item'), bytes(trip.totalBytes)].filter(Boolean).join(' · ')}
+            {trip.archived && <span className="badge"> Archived · read-only</span>}
+          </p>
+        </div>
+        <div className="trip-head-actions">
+          {canUpload && (
+            <>
+              <button className="btn btn-primary" onClick={() => fileInput.current.click()}>
+                <Icon name="upload" size={18} /> <span className="hide-sm">Upload</span>
+              </button>
+              <input ref={fileInput} type="file" multiple accept="image/*,video/*,.heic,.heif,.mov,.dng" hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ''))} />
+              <input ref={folderInput} type="file" webkitdirectory="" directory="" multiple hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ''))} />
+            </>
+          )}
+          <Menu
+            items={[
+              canUpload && { label: 'Upload a folder', icon: 'folder', onClick: () => folderInput.current.click() },
+              trip.itemCount > 0 && { label: 'Download whole trip', icon: 'download', onClick: () => downloadZip(tripId, { all: 1 }) },
+              role === 'admin' && !trip.archived && { label: 'Edit trip', icon: 'edit', onClick: () => setEditing(true) },
+              role === 'admin' && !trip.archived && { label: 'Re-run face grouping', icon: 'refresh', onClick: recluster },
+              role === 'admin' && { label: trip.archived ? 'Unarchive' : 'Archive (read-only)', icon: 'archive', onClick: () => update.mutate({ archived: !trip.archived }) },
+              tripQ.data.me.isMember && !me.user.isOwner && { label: 'Leave trip', icon: 'logout', onClick: leave },
+              role === 'admin' && { label: 'Delete trip', icon: 'trash', danger: true, onClick: () => setDeleting(true) },
+            ]}
+          />
+        </div>
+      </div>
+
+      <nav className="tabs">
+        <NavLink end to={`/t/${tripId}`} className="tab">
+          <Icon name="photos" size={18} /> Photos
+        </NavLink>
+        <NavLink to={`/t/${tripId}/people`} className="tab">
+          <Icon name="people" size={18} /> People
+        </NavLink>
+        <NavLink to={`/t/${tripId}/members`} className="tab">
+          <Icon name="members" size={18} /> Members <span className="muted">{trip.memberCount}</span>
+        </NavLink>
+      </nav>
+
+      <Routes>
+        <Route index element={<PhotosTab trip={trip} role={role} uploaders={tripQ.data.uploaders} userId={me.user.id} onUpload={() => fileInput.current?.click()} />} />
+        <Route path="people" element={<PeopleTab trip={trip} role={role} me={tripQ.data.me} />} />
+        <Route path="people/:personId" element={<PersonView trip={trip} role={role} userId={me.user.id} me={tripQ.data.me} />} />
+        <Route path="members" element={<MembersTab trip={trip} role={role} me={tripQ.data.me} userId={me.user.id} />} />
+      </Routes>
+
+      {dragging && (
+        <div className="dropzone">
+          <div>
+            <Icon name="upload" size={48} />
+            <p>Drop photos, videos or folders to upload to {trip.name}</p>
+          </div>
+        </div>
+      )}
+
+      {editing && (
+        <Modal title="Edit trip" onClose={() => setEditing(false)}>
+          <TripForm initial={trip} onSubmit={(b) => update.mutate(b)} submitLabel="Save" busy={update.isPending} error={update.error?.message} />
+        </Modal>
+      )}
+      {deleting && (
+        <Modal
+          title="Delete trip"
+          onClose={() => setDeleting(false)}
+          footer={
+            <>
+              <button className="btn btn-ghost" onClick={() => setDeleting(false)}>
+                Cancel
+              </button>
+              <button className="btn btn-danger" disabled={confirmName.trim() !== trip.name} onClick={del}>
+                Delete forever
+              </button>
+            </>
+          }
+        >
+          <p>
+            This deletes the trip, its members, people and thumbnails. The {plural(trip.itemCount, 'original')} ({bytes(trip.totalBytes)}) move to the owner's Google Drive trash.
+          </p>
+          <Field label={`Type "${trip.name}" to confirm`}>
+            <input className="input" value={confirmName} onChange={(e) => setConfirmName(e.target.value)} autoComplete="off" />
+          </Field>
+        </Modal>
+      )}
+    </div>
+  );
+}
