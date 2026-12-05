@@ -1,0 +1,9 @@
+node_modules
+client/node_modules
+client/dist
+client/public/models
+data
+.env
+.git
+test
+*.log
