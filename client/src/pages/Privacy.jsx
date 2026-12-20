@@ -17,7 +17,7 @@ export default function Privacy() {
           <strong>Photos and videos you upload</strong>, stored unmodified in the owner's Google Drive, plus small thumbnails on the Tripics server.
         </li>
         <li>
-          <strong>Face data:</strong> when you upload a photo, your browser finds faces and creates a list of 128 numbers per face. These are used only to group photos of the same person within that one trip. They are never compared across trips, never shared, and no age, gender or emotion data is created.
+          <strong>Face data:</strong> after a photo or video is uploaded, the server finds faces and creates a list of 512 numbers per face. These are used only to find and group the same person within that one trip. A selfie used for search is not saved. They are never compared across trips, never shared, and no age, gender or emotion data is created.
         </li>
       </ul>
       <h2>Who can see it</h2>

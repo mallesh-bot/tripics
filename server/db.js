@@ -158,6 +158,13 @@ const migrations = [
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  // Face data moved to Postgres (faceDb.js). The old 128-d rows can't be converted; photos are re-indexed.
+  `
+  DROP TABLE faces;
+  DROP TABLE people;
+  UPDATE members SET claimed_person_id = NULL;
+  ALTER TABLE media ADD COLUMN faces_scanned INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 let depth = 0;

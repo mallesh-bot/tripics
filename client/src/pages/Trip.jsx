@@ -16,7 +16,7 @@ export function useTrip(tripId) {
 }
 
 function Filters({ tripId, uploaders, value, onChange }) {
-  const people = useQuery({ queryKey: ['people', tripId, false], queryFn: () => api.get(`/api/trips/${tripId}/people`) });
+  const people = useQuery({ queryKey: ['people', tripId], queryFn: () => api.get(`/api/trips/${tripId}/people`) });
   const days = useQuery({ queryKey: ['days', tripId, {}], queryFn: () => api.get(`/api/trips/${tripId}/days`) });
   const set = (k) => (e) => onChange({ ...value, [k]: e.target.value });
   const active = Object.values(value).some(Boolean);
@@ -251,7 +251,7 @@ export default function Trip() {
 
       <Routes>
         <Route index element={<PhotosTab trip={trip} role={role} uploaders={tripQ.data.uploaders} userId={me.user.id} onUpload={() => fileInput.current?.click()} />} />
-        <Route path="people" element={<PeopleTab trip={trip} role={role} me={tripQ.data.me} />} />
+        <Route path="people" element={<PeopleTab trip={trip} role={role} me={tripQ.data.me} userId={me.user.id} />} />
         <Route path="people/:personId" element={<PersonView trip={trip} role={role} userId={me.user.id} me={tripQ.data.me} />} />
         <Route path="members" element={<MembersTab trip={trip} role={role} me={tripQ.data.me} userId={me.user.id} />} />
       </Routes>

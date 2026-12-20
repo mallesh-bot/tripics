@@ -1,8 +1,9 @@
 node_modules/
 client/node_modules/
 client/dist/
-client/public/models/
+models/
 data/
 .env
 *.log
 .DS_Store
+.claude/

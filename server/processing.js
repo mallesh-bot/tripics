@@ -2,16 +2,18 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import exifr from 'exifr';
 import sharp from 'sharp';
 import { paths } from './config.js';
 import { q } from './db.js';
+import { enqueueFaces } from './faceJobs.js';
 import { cropFaceThumbs } from './faces.js';
 import { storage } from './storage/index.js';
 import { naiveLocal } from './util.js';
+import { decodable } from './vision/pipeline.js';
 
 sharp.cache(false);
 sharp.concurrency(2);
@@ -135,19 +137,6 @@ async function videoMeta(file) {
   }
 }
 
-async function decodable(file, mime) {
-  if (/heic|heif/i.test(mime)) {
-    try {
-      await sharp(file).resize(8).toBuffer();
-      return file; // libvips build can read it
-    } catch {
-      const { default: convert } = await import('heic-convert');
-      return await convert({ buffer: await readFile(file), format: 'JPEG', quality: 0.92 });
-    }
-  }
-  return file;
-}
-
 async function makeThumbs(media, input) {
   const dir = join(paths.thumbs, String(media.trip_id));
   await mkdir(dir, { recursive: true });
@@ -177,6 +166,33 @@ async function videoPoster(file, duration) {
   }
 }
 
+// ---------- playback copy ----------
+export const playbackPath = (m) => join(paths.play, String(m.trip_id), `${m.id}.mp4`);
+
+/**
+ * A small H.264 copy that starts at once on a phone or a slow line. Originals (often 4K, sometimes
+ * HEVC the browser can't decode) stay in Drive for download.
+ */
+export async function makePlayback(media, file) {
+  if (!ffmpegAvailable) return;
+  const out = playbackPath(media);
+  if (existsSync(out)) return;
+  await mkdir(join(paths.play, String(media.trip_id)), { recursive: true });
+  const part = `${out}.part`;
+  try {
+    await run('ffmpeg', [
+      '-v', 'error', '-y', '-i', file,
+      '-vf', "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-maxrate', '2500k', '-bufsize', '5000k', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '96k',
+      '-movflags', '+faststart', '-f', 'mp4', part, // faststart: playback begins before the whole file arrives
+    ]);
+    await rename(part, out);
+  } finally {
+    await rm(part, { force: true });
+  }
+}
+
 // ---------- main ----------
 async function processMedia(mediaId) {
   const media = q('SELECT * FROM media WHERE id = ?').get(mediaId);
@@ -191,6 +207,7 @@ async function processMedia(mediaId) {
     downloaded = true;
   }
 
+  let handedOff = false; // the face queue takes over the local file
   try {
     if (!rebuild) {
       // NFR-R1: done only when Drive's size + md5 and our SHA-256 all match.
@@ -240,10 +257,11 @@ async function processMedia(mediaId) {
       media.id,
     );
     if (upload) q('DELETE FROM uploads WHERE id = ?').run(upload.id);
-    if (rebuild) q('UPDATE faces SET thumb_path = NULL WHERE media_id = ?').run(media.id);
-    await cropFaceThumbs(media.id);
+    if (media.kind === 'photo') await cropFaceThumbs(media.id); // recreates thumbnails lost from disk
+    else await makePlayback(media, file).catch((err) => console.warn('[processing] playback copy failed for', media.id, err.message));
+    handedOff = enqueueFaces(media.id, file);
   } finally {
-    if (downloaded || upload) await rm(file, { force: true });
+    if ((downloaded || upload) && !handedOff) await rm(file, { force: true });
   }
 }
 
@@ -251,11 +269,12 @@ async function processMedia(mediaId) {
 export function recoverOnStart() {
   for (const { id } of q("SELECT id FROM media WHERE status = 'processing'").all()) enqueue(id);
   let missing = 0;
-  for (const m of q("SELECT id, kind, thumb_path FROM media WHERE status = 'ready' AND drive_file_id IS NOT NULL").all()) {
-    if ((m.thumb_path && !existsSync(m.thumb_path)) || (!m.thumb_path && (m.kind === 'photo' || ffmpegAvailable))) {
+  for (const m of q("SELECT id, trip_id, kind, thumb_path FROM media WHERE status = 'ready' AND drive_file_id IS NOT NULL").all()) {
+    const noCopy = m.kind === 'video' && ffmpegAvailable && !existsSync(playbackPath(m));
+    if (noCopy || (m.thumb_path && !existsSync(m.thumb_path)) || (!m.thumb_path && (m.kind === 'photo' || ffmpegAvailable))) {
       enqueue(m.id);
       missing++;
     }
   }
-  if (missing) console.log(`[processing] rebuilding thumbnails for ${missing} items`);
+  if (missing) console.log(`[processing] rebuilding thumbnails or video copies for ${missing} items`);
 }

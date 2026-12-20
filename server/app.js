@@ -91,7 +91,6 @@ export function createApp() {
       devMode: config.devMode,
       maxFileBytes: config.maxFileBytes,
       chunkBytes: config.chunkBytes,
-      faces: { minScore: config.faces.minScore, minBoxPx: config.faces.minBoxPx, detectSize: config.faces.detectSize },
     });
   });
   // Public: lets the login page know which sign-in to show.

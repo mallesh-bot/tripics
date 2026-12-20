@@ -1,8 +1,11 @@
 // Nightly SQLite backup to Tripics/_backups/ in Drive at 03:00 IST, keeping the latest 14.
-import { readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { config, paths } from './config.js';
 import { db, q } from './db.js';
+import { exportFaces, importFaces } from './faces.js';
 import { ensureRoot, storage, storageConnected } from './storage/index.js';
 
 export async function runBackup() {
@@ -19,6 +22,12 @@ export async function runBackup() {
     await storage.uploadSmall({ name, mime: 'application/x-sqlite3', parentId: backupsId, buffer });
     const all = (await storage.list(backupsId)).filter((f) => /^tripics-\d{8}\.db$/.test(f.name)).sort((a, b) => a.name.localeCompare(b.name));
     for (const f of all.slice(0, Math.max(0, all.length - config.backupKeep))) await storage.deleteFile(f.id);
+    // Names and merges live in the face database, so it is backed up next to SQLite.
+    const facesName = name.replace('tripics-', 'faces-').replace(/db$/, 'json.gz');
+    for (const f of (await storage.list(backupsId)).filter((f) => f.name === facesName)) await storage.deleteFile(f.id);
+    await storage.uploadSmall({ name: facesName, mime: 'application/gzip', parentId: backupsId, buffer: gzipSync(JSON.stringify(await exportFaces())) });
+    const faceFiles = (await storage.list(backupsId)).filter((f) => /^faces-\d{8}\.json\.gz$/.test(f.name)).sort((a, b) => a.name.localeCompare(b.name));
+    for (const f of faceFiles.slice(0, Math.max(0, faceFiles.length - config.backupKeep))) await storage.deleteFile(f.id);
     q('INSERT INTO backups (name, size, ok) VALUES (?, ?, 1)').run(name, buffer.length);
     console.log(`[backup] ${name} (${buffer.length} bytes)`);
     return { ok: true, name, size: buffer.length };
@@ -29,6 +38,15 @@ export async function runBackup() {
   } finally {
     await rm(tmp, { force: true });
   }
+}
+
+/** Restore drill: put a downloaded faces-*.json.gz at data/db/faces-restore.json.gz and restart. */
+export async function restoreFaces() {
+  const file = join(paths.db, 'faces-restore.json.gz');
+  if (!existsSync(file)) return;
+  const done = await importFaces(JSON.parse(gunzipSync(await readFile(file))));
+  console.log(done ? '[restore] face data imported' : '[restore] face database is not empty: nothing imported');
+  await rename(file, `${file}.done`);
 }
 
 /** ms until next 03:00 Asia/Kolkata (21:30 UTC). */

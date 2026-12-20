@@ -24,6 +24,7 @@ api.del = (p, body) => api(p, { method: 'DELETE', body });
 
 export const thumbUrl = (id, size = 400) => `/api/media/${id}/thumb?size=${size}`;
 export const faceUrl = (id) => `/api/faces/${id}/thumb`;
+export const playUrl = (id) => `/api/media/${id}/play`;
 export const originalUrl = (id, download) => `/api/media/${id}/original${download ? '?download=1' : ''}`;
 
 /** Trigger a streamed zip download. ids → form POST (long lists); otherwise a GET. */

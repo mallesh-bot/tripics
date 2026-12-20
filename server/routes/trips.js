@@ -7,6 +7,7 @@ import { config, paths } from '../config.js';
 import { getSetting, q, tx } from '../db.js';
 import { ensureRoot, storage, storageConnected } from '../storage/index.js';
 import { bad, forbidden, HttpError, int, notFound, randomToken, safeName, sha256 } from '../util.js';
+import { deleteTripFaces } from '../faces.js';
 
 export const tripsRouter = Router();
 tripsRouter.use('/api', requireUser);
@@ -142,9 +143,11 @@ tripsRouter.delete('/api/trips/:id', async (req, res) => {
     await rm(u.tmp_path, { force: true });
   }
   if (trip.drive_folder_id) await storage.trash(trip.drive_folder_id); // originals go to Drive trash
-  q('DELETE FROM trips WHERE id = ?').run(trip.id); // cascades media, members, invites, people, faces
+  q('DELETE FROM trips WHERE id = ?').run(trip.id); // cascades media, members, invites
+  await deleteTripFaces(trip.id);
   await rm(join(paths.thumbs, String(trip.id)), { recursive: true, force: true });
   await rm(join(paths.faces, String(trip.id)), { recursive: true, force: true });
+  await rm(join(paths.play, String(trip.id)), { recursive: true, force: true });
   res.json({ ok: true });
 });
 

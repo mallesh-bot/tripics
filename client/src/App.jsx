@@ -5,7 +5,6 @@ import { api } from './api.js';
 import { Avatar, Icon, Spinner } from './components/ui.jsx';
 import UploadPanel from './components/UploadPanel.jsx';
 import { uploader } from './lib/uploader.js';
-import { configureFaces } from './lib/faces.js';
 import Login from './pages/Login.jsx';
 import Trips from './pages/Trips.jsx';
 import Trip from './pages/Trip.jsx';
@@ -54,14 +53,13 @@ export default function App() {
 
   useEffect(() => {
     if (!meQ.data) return;
-    configureFaces(meQ.data.faces);
     uploader.onItemDone((item) => {
       qc.invalidateQueries({ queryKey: ['media', item.tripId] });
       qc.invalidateQueries({ queryKey: ['days', item.tripId] });
       qc.invalidateQueries({ queryKey: ['trip', item.tripId] });
       qc.invalidateQueries({ queryKey: ['trips'] });
       setTimeout(() => qc.invalidateQueries({ queryKey: ['media', item.tripId] }), 2500); // thumbnails land shortly after
-      setTimeout(() => qc.invalidateQueries({ queryKey: ['people', item.tripId] }), 3000);
+      setTimeout(() => qc.invalidateQueries({ queryKey: ['people', item.tripId] }), 15000); // faces are indexed in the background
     });
     uploader.restore();
   }, [Boolean(meQ.data)]); // eslint-disable-line react-hooks/exhaustive-deps

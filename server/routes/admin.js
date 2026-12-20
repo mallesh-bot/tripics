@@ -4,6 +4,7 @@ import { requireOwner } from '../auth.js';
 import { runBackup } from '../backup.js';
 import { config } from '../config.js';
 import { getSetting, q, setSetting } from '../db.js';
+import { faceQueueLength } from '../faceJobs.js';
 import { ffmpegAvailable, queueLength } from '../processing.js';
 import { storage, storageConnected } from '../storage/index.js';
 import { bad } from '../util.js';
@@ -41,7 +42,7 @@ adminRouter.get('/api/admin/status', requireOwner, async (req, res) => {
     health: {
       uptimeS: Math.round((Date.now() - startedAt) / 1000),
       disk,
-      queue: queueLength(),
+      queue: queueLength() + faceQueueLength(),
       uploadsInProgress: q('SELECT COUNT(*) n FROM uploads').get().n,
       failed: q("SELECT COUNT(*) n FROM media WHERE status = 'failed'").get().n,
       ffmpeg: ffmpegAvailable,

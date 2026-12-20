@@ -4,7 +4,6 @@
 // - Queue persisted in IndexedDB (File objects included) so it resumes after a reload.
 import { createSHA256 } from 'hash-wasm';
 import { api, ApiError } from '../api.js';
-import { detectFaces } from './faces.js';
 
 const PARALLEL = 3;
 const HASH_SLICE = 8 * 1024 * 1024;
@@ -16,7 +15,6 @@ const items = new Map(); // id -> item
 const listeners = new Set();
 let snapshot = [];
 let onDone = () => {};
-let faceGroupingEnabled = () => true;
 
 function emit() {
   snapshot = [...items.values()].map((i) => ({ ...i, file: undefined }));
@@ -36,9 +34,6 @@ export const uploader = {
   getSnapshot: () => snapshot,
   onItemDone(fn) {
     onDone = fn;
-  },
-  setFaceGrouping(fn) {
-    faceGroupingEnabled = fn;
   },
   isMedia: (f) => /^(image|video)\//.test(f.type) || IMAGE_EXT.test(f.name) || VIDEO_EXT.test(f.name),
 
@@ -114,7 +109,8 @@ export const uploader = {
 let active = 0;
 function pump() {
   while (active < PARALLEL) {
-    const next = [...items.values()].find((i) => i.status === 'queued');
+    // Smallest first: photos show up in seconds instead of waiting behind long videos.
+    const next = [...items.values()].filter((i) => i.status === 'queued').sort((a, b) => a.size - b.size)[0];
     if (!next) return;
     active++;
     run(next).finally(() => {
@@ -180,7 +176,6 @@ const retryable = (err) => err.status === 0 || err.status >= 500 || err.status =
 
 async function run(item) {
   const f = item.file;
-  let facesPromise = null;
   try {
     // 1. hash
     patch(item, { status: 'hashing', progress: 0, error: null });
@@ -203,14 +198,8 @@ async function run(item) {
         break;
       } catch (err) {
         if (err.code === 'duplicate') {
-          if (err.data.needsFaces && faceGroupingEnabled(item.tripId)) {
-            item.mediaId = err.data.mediaId;
-            patch(item, { status: 'finishing', progress: 1 });
-            finishFaces(item, detectFaces(f), 'duplicate');
-          } else {
-            patch(item, { status: 'duplicate', progress: 1, error: err.message });
-            persist.del(item.key);
-          }
+          patch(item, { status: 'duplicate', progress: 1, error: err.message });
+          persist.del(item.key);
           return;
         }
         if (!retryable(err) || ++item.attempts > 8) throw err;
@@ -223,10 +212,7 @@ async function run(item) {
     let offset = start.bytesConfirmed;
     patch(item, { status: 'uploading', sent: offset, progress: offset / f.size, speed: 0 });
 
-    // 3. faces, in parallel with the upload (photos only)
-    if (item.kind === 'photo' && faceGroupingEnabled(item.tripId)) facesPromise = detectFaces(f);
-
-    // 4. chunks
+    // 3. chunks
     item.attempts = 0;
     let result = null;
     for (;;) {
@@ -257,10 +243,10 @@ async function run(item) {
       }
     }
 
-    // 5. faces: finish in the background so the upload slot is free for the next file.
-    patch(item, { status: 'finishing', progress: 1, speed: 0 });
+    // 4. done (faces are found on the server)
+    patch(item, { status: 'done', progress: 1, speed: 0, error: null });
+    persist.del(item.key);
     onDone(item);
-    finishFaces(item, facesPromise, 'done');
   } catch (err) {
     if (item.status === 'canceled') return;
     if (err?.name === 'NotReadableError' || err?.name === 'NotFoundError') {
@@ -272,19 +258,6 @@ async function run(item) {
   } finally {
     item.abort = null;
   }
-}
-
-async function finishFaces(item, facesPromise, finalStatus) {
-  try {
-    const faces = facesPromise ? await facesPromise : [];
-    if (faces.length) await api.post(`/api/media/${item.mediaId}/faces`, { faces });
-  } catch (e) {
-    console.warn('faces upload failed', e);
-  }
-  if (item.status === 'canceled') return;
-  patch(item, { status: finalStatus, error: finalStatus === 'duplicate' ? 'Already uploaded' : null });
-  persist.del(item.key);
-  onDone(item);
 }
 
 function requeue(item) {

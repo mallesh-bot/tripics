@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { api, originalUrl, thumbUrl } from '../api.js';
+import { api, originalUrl, playUrl, thumbUrl } from '../api.js';
 import { bytes, dateTime, duration } from '../lib/format.js';
 import { Avatar, Icon, Spinner, useToast } from './ui.jsx';
 
-const PLAYABLE = /^video\/(mp4|webm|quicktime|x-m4v)$/;
-
-export default function Viewer({ items, index, onIndex, onClose, onDeleted, tripId }) {
+export default function Viewer({ items, index, onIndex, onClose, onDeleted, tripId, startAt }) {
   const item = items[index];
   const toast = useToast();
   const [info, setInfo] = useState(() => window.innerWidth > 1000);
@@ -16,6 +14,12 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
   const [videoError, setVideoError] = useState(false);
   const touch = useRef(null);
   const drag = useRef(null);
+  const video = useRef(null);
+  const seek = (ms) => {
+    if (!video.current) return;
+    video.current.currentTime = ms / 1000;
+    video.current.play().catch(() => {});
+  };
 
   const detail = useQuery({ queryKey: ['mediaItem', item.id], queryFn: () => api.get(`/api/media/${item.id}`) });
 
@@ -114,7 +118,7 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
           {index + 1} / {items.length}
         </span>
         <div className="viewer-actions">
-          {d?.faces?.length > 0 && (
+          {item.kind === 'photo' && d?.faces?.length > 0 && (
             <button className={`iconbtn light ${showFaces ? 'on' : ''}`} onClick={() => setShowFaces((v) => !v)} aria-label="Show faces" title="Show faces">
               <Icon name="people" />
             </button>
@@ -146,15 +150,18 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
           style={{ cursor: zoom.s > 1 ? 'grab' : 'default' }}
         >
           {item.kind === 'video' ? (
-            PLAYABLE.test(item.mime) && !videoError ? (
+            !videoError ? (
               <video
                 key={item.id}
+                ref={video}
+                onLoadedMetadata={(e) => startAt != null && (e.currentTarget.currentTime = startAt / 1000)}
                 className="viewer-media"
-                src={originalUrl(item.id)}
+                src={playUrl(item.id)}
+                autoPlay
                 poster={item.hasThumb ? thumbUrl(item.id, 1600) : undefined}
                 controls
                 playsInline
-                preload="metadata"
+                preload="auto"
                 onError={() => setVideoError(true)}
               />
             ) : (
@@ -242,7 +249,11 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
                     <dt>People</dt>
                     <dd className="chips">
                       {d.faces.map((f) =>
-                        f.personId ? (
+                        f.startMs != null ? (
+                          <button key={f.id} type="button" className="chip" onClick={() => seek(f.startMs)} title="Jump to this moment">
+                            {f.personName || 'Unnamed'} · {duration(f.startMs / 1000)}
+                          </button>
+                        ) : f.personId ? (
                           <Link key={f.id} className="chip" to={`/t/${tripId}/people/${f.personId}`} onClick={onClose}>
                             {f.personName || 'Unnamed'}
                           </Link>

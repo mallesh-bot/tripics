@@ -10,13 +10,33 @@ services:
       PORT: 3000
       DEV_MODE: "0"
       STORAGE: drive
+      DATABASE_URL: postgres://tripics:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/tripics
     volumes:
       - ./data/db:/data/db
       - ./data/thumbs:/data/thumbs
       - ./data/faces:/data/faces
+      - ./data/play:/data/play
       - ./data/tmp:/data/tmp
+      - ./models:/app/models
+    depends_on:
+      db:
+        condition: service_healthy
     expose:
       - "3000"
+
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tripics
+      POSTGRES_DB: tripics
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tripics"]
+      interval: 10s
+      retries: 10
 
   caddy:
     image: caddy:2

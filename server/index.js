@@ -4,6 +4,9 @@ import { createApp } from './app.js';
 import { scheduleBackups } from './backup.js';
 import { config, paths } from './config.js';
 import { q } from './db.js';
+import { closeFaceDb } from './faceDb.js';
+import { clusterAll, recoverFaces } from './faceJobs.js';
+import { restoreFaces } from './backup.js';
 import { recoverOnStart } from './processing.js';
 import { storage } from './storage/index.js';
 
@@ -26,6 +29,7 @@ async function housekeeping() {
       const s = await stat(p).catch(() => null);
       if (s && Date.now() - s.mtimeMs > 24 * 3600_000) await rm(p, { force: true });
     }
+    await clusterAll();
   } catch (err) {
     console.error('[housekeeping]', err);
   }
@@ -40,7 +44,9 @@ server.requestTimeout = 0; // long uploads/downloads
 server.headersTimeout = 65_000;
 server.keepAliveTimeout = 61_000;
 
+await restoreFaces().catch((err) => console.error('[restore] faces:', err.message));
 recoverOnStart();
+recoverFaces();
 scheduleBackups();
 setInterval(housekeeping, 3600_000).unref();
 housekeeping();
@@ -48,7 +54,7 @@ housekeeping();
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     console.log(`${sig}: shutting down`);
-    server.close(() => process.exit(0));
+    server.close(() => closeFaceDb().finally(() => process.exit(0)));
     setTimeout(() => process.exit(0), 5000).unref();
   });
 }

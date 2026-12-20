@@ -1,5 +1,6 @@
 // Per-trip role checks. Every trip, media, person and face route goes through these.
 import { q } from './db.js';
+import { getFace, getPerson } from './faces.js';
 import { forbidden, HttpError, notFound } from './util.js';
 
 const RANK = { viewer: 1, editor: 2, admin: 3 };
@@ -33,15 +34,15 @@ export function mediaWithAccess(user, mediaId, minRole = 'viewer', opts) {
   return { media, trip, role };
 }
 
-export function personWithAccess(user, personId, minRole = 'viewer', opts) {
-  const person = q('SELECT * FROM people WHERE id = ?').get(personId);
+export async function personWithAccess(user, personId, minRole = 'viewer', opts) {
+  const person = await getPerson(personId);
   if (!person) throw notFound('Person not found');
   const { trip, role } = requireTrip(user, person.trip_id, minRole, opts);
   return { person, trip, role };
 }
 
-export function faceWithAccess(user, faceId, minRole = 'viewer', opts) {
-  const face = q('SELECT * FROM faces WHERE id = ?').get(faceId);
+export async function faceWithAccess(user, faceId, minRole = 'viewer', opts) {
+  const face = await getFace(faceId);
   if (!face) throw notFound('Face not found');
   const { trip, role } = requireTrip(user, face.trip_id, minRole, opts);
   return { face, trip, role };

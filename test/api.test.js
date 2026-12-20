@@ -2,7 +2,8 @@
 // Covers roles (admin / editor / viewer / non-member), uploads, faces, downloads.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -18,10 +19,15 @@ Object.assign(process.env, {
   RATE_API_PER_MIN: '100000',
   RATE_AUTH_PER_10MIN: '100000',
   ENV_FILE: join(dataDir, 'none.env'),
+  MODELS_DIR: join(dataDir, 'no-models'), // faces are injected below; faces.test.js covers the models
+  DATABASE_URL: '',
 });
 
 const { createApp } = await import('../server/app.js');
 const sharp = (await import('sharp')).default;
+const { addFaces } = await import('../server/faces.js');
+const { closeFaceDb } = await import('../server/faceDb.js');
+const { q } = await import('../server/db.js');
 
 let server;
 let base;
@@ -30,8 +36,9 @@ before(async () => {
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-after(() => {
+after(async () => {
   server.close();
+  await closeFaceDb();
   try {
     rmSync(dataDir, { recursive: true, force: true });
   } catch {}
@@ -85,11 +92,11 @@ async function makeJpeg(seed, w = 640, h = 480, noisy = false) {
 }
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
-async function upload(client, buf, name) {
+async function upload(client, buf, name, mime = 'image/jpeg') {
   const start = await client.post(`/api/trips/${tripId}/uploads`, {
     name,
     size: buf.length,
-    mime: 'image/jpeg',
+    mime,
     sha256: sha(buf),
     lastModified: Date.UTC(2026, 10, 2, 10, 0, 0),
     tzOffset: -330,
@@ -119,16 +126,18 @@ async function waitReady(client, mediaId) {
   throw new Error('timeout waiting for processing');
 }
 
-function descriptor(seed, noise = 0) {
-  // Deterministic unit-ish vector per seed, plus small noise so "same person" stays close.
-  const d = [];
+// Deterministic unit 512-d vector per seed; a little noise keeps "same person" close.
+function embedding(seed, noise = 0) {
   let x = seed * 9973;
-  for (let i = 0; i < 128; i++) {
+  const v = Array.from({ length: 512 }, (_, i) => {
     x = (x * 1103515245 + 12345) % 2147483648;
-    d.push(((x / 2147483648) - 0.5) * 0.18 + (noise ? (Math.sin(i * noise) * 0.004) : 0));
-  }
-  return d;
+    return x / 2147483648 - 0.5 + (noise ? Math.sin(i * noise) * 0.08 : 0);
+  });
+  const len = Math.hypot(...v);
+  return v.map((n) => n / len);
 }
+const face = (x, seed, noise) => ({ bbox: [x, 0.1, 0.2, 0.25], quality: 0.9, embedding: embedding(seed, noise) });
+const index = (mediaId, faces) => addFaces(q('SELECT id, trip_id FROM media WHERE id = ?').get(mediaId), faces);
 
 describe('accounts and trips', () => {
   test('sign in, /api/me, owner flag', async () => {
@@ -348,30 +357,53 @@ describe('uploads, gallery, downloads', () => {
   });
 });
 
+describe('video playback', () => {
+  test('members play a small copy with seeking; outsiders cannot', async (t) => {
+    const file = join(dataDir, 'clip.mp4');
+    const made = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=10', '-t', '1', '-pix_fmt', 'yuv420p', file]);
+    if (made.status !== 0) return t.skip('ffmpeg not available');
+    const up = await upload(editor, readFileSync(file), 'clip.mp4', 'video/mp4');
+    await waitReady(editor, up.data.mediaId);
+    let r;
+    for (let i = 0; i < 100; i++) {
+      r = await viewer.get(`/api/media/${up.data.mediaId}/play`, { range: 'bytes=0-99' });
+      if (r.status === 206) break;
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    assert.equal(r.status, 206);
+    assert.equal(r.headers.get('content-type'), 'video/mp4');
+    assert.equal(r.data.length, 100);
+    assert.equal((await outsider.get(`/api/media/${up.data.mediaId}/play`)).status, 404);
+    assert.equal((await editor.del(`/api/media/${up.data.mediaId}`)).status, 200);
+  });
+});
+
 describe('faces and people', () => {
-  test('faces from the same person group together; same photo never shares a person', async () => {
-    const f1 = await editor.post(`/api/media/${ids.m1}/faces`, {
-      faces: [
-        { box: { x: 0.1, y: 0.1, w: 0.2, h: 0.25 }, score: 0.95, descriptor: descriptor(1) },
-        { box: { x: 0.5, y: 0.1, w: 0.2, h: 0.25 }, score: 0.9, descriptor: descriptor(2) },
-      ],
-    });
-    assert.equal(f1.data.added, 2);
-    const f2 = await editor.post(`/api/media/${ids.m2}/faces`, {
-      faces: [{ box: { x: 0.3, y: 0.2, w: 0.2, h: 0.25 }, score: 0.92, descriptor: descriptor(1, 3) }],
-    });
-    assert.equal(f2.data.added, 1);
-    assert.equal((await viewer.post(`/api/media/${ids.m1}/faces`, { faces: [] })).status, 403);
-    const people = (await viewer.get(`/api/trips/${tripId}/people?all=1`)).data.people;
-    assert.equal(people.length, 2);
-    const p1 = people.find((p) => p.count === 2);
-    assert.ok(p1, 'person 1 appears in both photos');
-    ids.p1 = p1.id;
-    ids.p2 = people.find((p) => p.count === 1).id;
-    // Default list hides people with fewer than 2 photos.
-    assert.equal((await viewer.get(`/api/trips/${tripId}/people`)).data.people.length, 1);
+  test('a person needs two photos; later faces join by centroid', async () => {
+    await index(ids.m1, [face(0.1, 1), face(0.5, 2)]);
+    await index(ids.m2, [face(0.3, 1, 3)]);
+    assert.equal((await viewer.get(`/api/trips/${tripId}/people`)).data.people.length, 0);
+    assert.equal((await owner.post(`/api/trips/${tripId}/recluster`)).status, 200);
+    const people = (await viewer.get(`/api/trips/${tripId}/people`)).data.people;
+    assert.equal(people.length, 1, 'the face seen in one photo stays unassigned');
+    assert.equal(people[0].count, 2);
+    ids.p1 = people[0].id;
+    const extra = await upload(editor, await makeJpeg(11), 'extra.jpg');
+    await waitReady(editor, extra.data.mediaId);
+    await index(extra.data.mediaId, [face(0.2, 1, 5)]);
     const byPerson = await viewer.get(`/api/trips/${tripId}/media?person=${ids.p1}`);
-    assert.equal(byPerson.data.items.length, 2);
+    assert.equal(byPerson.data.items.length, 3);
+    // A weak face (mirror, tiny, soft) never starts a person, even when it shows up in two photos.
+    const weak = [await upload(editor, await makeJpeg(12), 'w1.jpg'), await upload(editor, await makeJpeg(13), 'w2.jpg')];
+    for (const [i, w] of weak.entries()) {
+      await waitReady(editor, w.data.mediaId);
+      await index(w.data.mediaId, [{ ...face(0.4, 7, i), anchor: false }]);
+    }
+    await owner.post(`/api/trips/${tripId}/recluster`);
+    assert.equal((await viewer.get(`/api/trips/${tripId}/people`)).data.people.length, 1);
+    for (const w of weak) assert.equal((await editor.del(`/api/media/${w.data.mediaId}`)).status, 200);
+    assert.equal((await editor.del(`/api/media/${extra.data.mediaId}`)).status, 200);
+    assert.equal((await viewer.get(`/api/people/${ids.p1}`)).data.count, 2);
   });
 
   test('rename is editor+; viewers cannot', async () => {
@@ -388,25 +420,22 @@ describe('faces and people', () => {
     assert.equal(z.data.subarray(0, 2).toString(), 'PK');
   });
 
-  test('move a face to a new person, mark not-a-face, merge', async () => {
-    const person = (await editor.get(`/api/people/${ids.p2}`)).data;
-    const faceId = person.faces[0].id;
+  test('split a face to a new person, merge it back, mark not-a-face', async () => {
+    const faceId = (await editor.get(`/api/media/${ids.m1}`)).data.faces.find((f) => !f.personId).id;
     const mv = await editor.patch(`/api/faces/${faceId}`, { newPerson: true });
-    assert.equal(mv.status, 200);
+    assert.equal(mv.status, 200, JSON.stringify(mv.data));
     const newPid = mv.data.personId;
     assert.equal((await viewer.patch(`/api/faces/${faceId}`, { notFace: true })).status, 403);
-    // merge new person into Rahul is allowed by humans even if same photo
     assert.equal((await editor.post(`/api/people/${newPid}/merge`, { intoId: ids.p1 })).status, 200);
     assert.equal((await editor.get(`/api/people/${newPid}`)).status, 404);
     const rahul = (await editor.get(`/api/people/${ids.p1}`)).data;
     assert.equal(rahul.faces.length, 3);
     assert.ok(rahul.faces.every((f) => f.manual));
-    const nf = await editor.patch(`/api/faces/${faceId}`, { notFace: true });
-    assert.equal(nf.status, 200);
+    assert.equal((await editor.patch(`/api/faces/${faceId}`, { notFace: true })).status, 200);
     assert.equal((await editor.get(`/api/people/${ids.p1}`)).data.faces.length, 2);
   });
 
-  test('recluster is admin-only and keeps manual faces', async () => {
+  test('recluster is admin-only and leaves named people alone', async () => {
     assert.equal((await editor.post(`/api/trips/${tripId}/recluster`)).status, 403);
     const r = await owner.post(`/api/trips/${tripId}/recluster`);
     assert.equal(r.status, 200, JSON.stringify(r.data));

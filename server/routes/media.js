@@ -7,8 +7,8 @@ import { fileTypeFromBuffer } from 'file-type';
 import { atLeast, mediaWithAccess, requireTrip } from '../access.js';
 import { config, paths } from '../config.js';
 import { q } from '../db.js';
-import { addFaces, cropFaceThumbs, deleteFaces, pruneEmptyPeople } from '../faces.js';
-import { enqueue } from '../processing.js';
+import { deletePhotoFaces, getFace, getPerson, mediaIdsForPerson, photoFaceList } from '../faces.js';
+import { enqueue, playbackPath } from '../processing.js';
 import { storage, storageConnected } from '../storage/index.js';
 import { bad, contentDisposition, forbidden, HttpError, int, notFound, safeName } from '../util.js';
 
@@ -69,11 +69,8 @@ mediaRouter.post('/api/trips/:id/uploads', async (req, res) => {
     } else {
       const by = q('SELECT name FROM users WHERE id = ?').get(existing.uploader_id)?.name;
       const mine = existing.uploader_id === req.user.id;
-      // If our own earlier upload landed but its faces never arrived (tab closed), ask for them.
-      const needsFaces = mine && existing.kind === 'photo' && !q('SELECT 1 FROM faces WHERE media_id = ? LIMIT 1').get(existing.id);
       throw new HttpError(409, 'duplicate', mine ? 'Already uploaded' : `Already in this trip${by ? ` (uploaded by ${by})` : ''}`, {
         mediaId: existing.id,
-        needsFaces,
       });
     }
   }
@@ -183,22 +180,12 @@ mediaRouter.delete('/api/uploads/:uploadId', async (req, res) => {
   res.json({ ok: true });
 });
 
-// Faces found in the uploader's browser (FACE-1).
-mediaRouter.post('/api/media/:id/faces', async (req, res) => {
-  const { media } = mediaWithAccess(req.user, int(req.params.id), 'editor', { write: true });
-  if (media.uploader_id !== req.user.id) throw forbidden();
-  const faces = Array.isArray(req.body?.faces) ? req.body.faces : [];
-  const r = addFaces(media, faces);
-  if (q("SELECT status FROM media WHERE id = ?").get(media.id)?.status === 'ready') cropFaceThumbs(media.id).catch(() => {});
-  res.json(r);
-});
-
 // ---------- gallery ----------
 
-function filters(req, tripId) {
+async function filters(req, tripId) {
   const where = ['m.trip_id = ?', "m.status IN ('ready','processing')"];
   const args = [tripId];
-  const { uploader, person, kind, day } = req.query;
+  const { uploader, person, kind, day, ids } = req.query;
   if (uploader) {
     where.push('m.uploader_id = ?');
     args.push(Number(uploader));
@@ -211,16 +198,18 @@ function filters(req, tripId) {
     where.push('substr(m.sort_at, 1, 10) = ?');
     args.push(day);
   }
-  if (person) {
-    where.push('m.id IN (SELECT media_id FROM faces WHERE person_id = ? AND not_face = 0)');
-    args.push(Number(person));
+  // Person and selfie-search results come from the face database as media ids.
+  for (const list of [person && (await mediaIdsForPerson(Number(person) || 0)), ids && String(ids).split(',').map(Number).filter(Number.isInteger)]) {
+    if (!list) continue;
+    where.push('m.id IN (SELECT value FROM json_each(?))');
+    args.push(JSON.stringify(list));
   }
   return { where, args };
 }
 
-mediaRouter.get('/api/trips/:id/media', (req, res) => {
+mediaRouter.get('/api/trips/:id/media', async (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id));
-  const { where, args } = filters(req, trip.id);
+  const { where, args } = await filters(req, trip.id);
   const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 200));
   if (req.query.cursor) {
     const [s, id] = Buffer.from(String(req.query.cursor), 'base64url').toString().split('|');
@@ -237,20 +226,17 @@ mediaRouter.get('/api/trips/:id/media', (req, res) => {
   });
 });
 
-mediaRouter.get('/api/trips/:id/days', (req, res) => {
+mediaRouter.get('/api/trips/:id/days', async (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id));
-  const { where, args } = filters({ query: { ...req.query, day: undefined } }, trip.id);
+  const { where, args } = await filters({ query: { ...req.query, day: undefined } }, trip.id);
   const days = q(`SELECT substr(m.sort_at, 1, 10) day, COUNT(*) n FROM media m WHERE ${where.join(' AND ')} GROUP BY day ORDER BY day DESC`).all(...args);
   res.json({ days, total: days.reduce((s, d) => s + d.n, 0) });
 });
 
-mediaRouter.get('/api/media/:id', (req, res) => {
+mediaRouter.get('/api/media/:id', async (req, res) => {
   const { media, role } = mediaWithAccess(req.user, int(req.params.id));
   const uploader = q('SELECT id, name, avatar_url FROM users WHERE id = ?').get(media.uploader_id);
-  const faces = q(
-    `SELECT f.id, f.box_x x, f.box_y y, f.box_w w, f.box_h h, f.person_id personId, p.name personName
-     FROM faces f LEFT JOIN people p ON p.id = f.person_id WHERE f.media_id = ? AND f.not_face = 0`,
-  ).all(media.id);
+  const faces = await photoFaceList(media.id);
   res.json({
     ...mediaJson(media),
     originalName: media.original_name,
@@ -269,18 +255,16 @@ mediaRouter.get('/api/media/:id', (req, res) => {
 
 async function deleteMedia(media) {
   if (media.drive_file_id) await storage.trash(media.drive_file_id);
-  const faceRows = q('SELECT id, thumb_path FROM faces WHERE media_id = ?').all(media.id);
-  await deleteFaces(faceRows);
+  await deletePhotoFaces(media.trip_id, media.id);
   q('DELETE FROM media WHERE id = ?').run(media.id);
   q('UPDATE trips SET cover_media_id = NULL WHERE cover_media_id = ?').run(media.id);
-  for (const p of [media.thumb_path, media.preview_path]) if (p) await rm(p, { force: true });
+  for (const p of [media.thumb_path, media.preview_path, playbackPath(media)]) if (p) await rm(p, { force: true });
 }
 
 mediaRouter.delete('/api/media/:id', async (req, res) => {
   const { media, role } = mediaWithAccess(req.user, int(req.params.id), 'editor', { write: true });
   if (role !== 'admin' && media.uploader_id !== req.user.id) throw forbidden('You can only delete your own uploads');
   await deleteMedia(media);
-  pruneEmptyPeople(media.trip_id);
   res.json({ ok: true });
 });
 
@@ -299,7 +283,6 @@ mediaRouter.post('/api/trips/:id/media/delete', async (req, res) => {
     await deleteMedia(m);
     deleted++;
   }
-  pruneEmptyPeople(trip.id);
   res.json({ deleted, skipped });
 });
 
@@ -315,13 +298,23 @@ mediaRouter.get('/api/media/:id/thumb', (req, res) => {
   res.type('image/webp').sendFile(p);
 });
 
-mediaRouter.get('/api/faces/:id/thumb', (req, res) => {
-  const face = q('SELECT * FROM faces WHERE id = ?').get(int(req.params.id));
+mediaRouter.get('/api/faces/:id/thumb', async (req, res) => {
+  const face = await getFace(int(req.params.id));
   if (!face) throw notFound();
   requireTrip(req.user, face.trip_id);
-  if (!face.thumb_path || !existsSync(face.thumb_path)) throw notFound('Face thumbnail not ready');
+  if (!face.thumbnail_path || !existsSync(face.thumbnail_path)) throw notFound('Face thumbnail not ready');
   res.set('Cache-Control', 'private, max-age=86400');
-  res.type('image/webp').sendFile(face.thumb_path);
+  res.type('image/webp').sendFile(face.thumbnail_path);
+});
+
+// Instant playback from the small local copy; until it exists, the original.
+mediaRouter.get('/api/media/:id/play', (req, res) => {
+  const { media } = mediaWithAccess(req.user, int(req.params.id));
+  if (media.kind !== 'video') throw notFound('Not a video');
+  const p = playbackPath(media);
+  if (!existsSync(p)) return res.redirect(`/api/media/${media.id}/original`);
+  res.set('Cache-Control', 'private, max-age=86400');
+  res.type('video/mp4').sendFile(p); // sendFile handles Range, so seeking works
 });
 
 // Original bytes from Drive, with Range passthrough (DL-1, DL-4).
@@ -365,9 +358,9 @@ async function zipHandler(req, res) {
     let pid = Number(p.personId);
     if (p.me) pid = q('SELECT claimed_person_id FROM members WHERE trip_id = ? AND user_id = ?').get(trip.id, req.user.id)?.claimed_person_id;
     if (!pid) throw bad('Claim yourself in People first ("This is me")');
-    const person = q('SELECT * FROM people WHERE id = ? AND trip_id = ?').get(pid, trip.id);
-    if (!person) throw notFound('Person not found');
-    rows = q(`${base} AND id IN (SELECT media_id FROM faces WHERE person_id = ? AND not_face = 0) ORDER BY sort_at`).all(trip.id, pid);
+    const person = await getPerson(pid);
+    if (person?.trip_id !== trip.id) throw notFound('Person not found');
+    rows = q(`${base} AND id IN (SELECT value FROM json_each(?)) ORDER BY sort_at`).all(trip.id, JSON.stringify(await mediaIdsForPerson(pid)));
     label = p.me ? 'Photos of me' : person.name || `Person ${pid}`;
   } else if (p.day && /^\d{4}-\d{2}-\d{2}$/.test(p.day)) {
     rows = q(`${base} AND substr(sort_at, 1, 10) = ? ORDER BY sort_at`).all(trip.id, p.day);

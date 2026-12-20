@@ -33,14 +33,6 @@ export const config = {
   driveRootName: env.DRIVE_ROOT_NAME || 'Tripics',
   backupKeep: num(env.BACKUP_KEEP, 14),
   sessionDays: 30,
-  faces: {
-    matchThreshold: num(env.FACE_MATCH_THRESHOLD, 0.5),
-    neighbours: num(env.FACE_NEIGHBOURS, 3),
-    minFacesToShow: num(env.FACE_MIN_TO_SHOW, 2),
-    minScore: num(env.FACE_MIN_SCORE, 0.6),
-    minBoxPx: num(env.FACE_MIN_BOX_PX, 60),
-    detectSize: num(env.FACE_DETECT_SIZE, 1280),
-  },
   rateLimit: {
     authPer10Min: num(env.RATE_AUTH_PER_10MIN, 20),
     apiPerMin: num(env.RATE_API_PER_MIN, 600),
@@ -58,6 +50,7 @@ export const paths = {
   db: join(config.dataDir, 'db'),
   thumbs: join(config.dataDir, 'thumbs'),
   faces: join(config.dataDir, 'faces'),
+  play: join(config.dataDir, 'play'), // small video copies for instant playback
   tmp: join(config.dataDir, 'tmp'),
   localDrive: join(config.dataDir, 'local-drive'),
 };
