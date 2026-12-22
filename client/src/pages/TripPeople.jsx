@@ -1,83 +1,23 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError, downloadZip, faceUrl, thumbUrl } from '../api.js';
+import { api, downloadZip, thumbUrl } from '../api.js';
 import Gallery from '../components/Gallery.jsx';
-import Viewer from '../components/Viewer.jsx';
 import { Empty, FaceThumb, Icon, Modal, Spinner, useToast } from '../components/ui.jsx';
-import { duration, plural } from '../lib/format.js';
+import { plural } from '../lib/format.js';
 
 function usePeople(tripId) {
   return useQuery({ queryKey: ['people', tripId], queryFn: () => api.get(`/api/trips/${tripId}/people`) });
 }
 
-// "Find photos of me": upload a selfie, see matching photos and the moments in videos.
-function SelfieSearch({ trip, role, userId }) {
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState(null);
-  const [playing, setPlaying] = useState(null);
 
-  async function search(file) {
-    if (!file) return;
-    setBusy(true);
-    setResult(null);
-    try {
-      const res = await fetch(`/api/trips/${trip.id}/selfie`, {
-        method: 'POST',
-        headers: { 'x-tripics': '1', 'content-type': file.type || 'application/octet-stream' },
-        body: file,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new ApiError(res.status, data);
-      const ids = data.matches.map((m) => m.mediaId);
-      const media = ids.length ? (await api.get(`/api/trips/${trip.id}/media?ids=${ids.join(',')}&limit=1000`)).items : [];
-      const byId = new Map(media.map((m) => [m.id, m]));
-      setResult(data.matches.filter((m) => byId.has(m.mediaId)).map((m) => ({ ...m, item: byId.get(m.mediaId) })));
-    } catch (e) {
-      toast(e.message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const photoIds = result?.filter((m) => m.item.kind === 'photo').map((m) => m.mediaId) || [];
-  const videos = result?.filter((m) => m.item.kind === 'video') || [];
-  return (
-    <section className="card">
-      <label className="btn btn-primary">
-        <Icon name="user" size={16} /> {busy ? 'Searching…' : 'Find photos of me'}
-        <input type="file" accept="image/*" hidden disabled={busy} onChange={(e) => (search(e.target.files[0]), (e.target.value = ''))} />
-      </label>
-      <p className="muted small">Pick a clear selfie. It is used for this search and not saved.</p>
-      {result && !result.length && <p className="notice">No matches in this trip yet.</p>}
-      {videos.map((m) => (
-        <div key={m.mediaId} className="row-inline wrap">
-          <span className="muted small">{plural(m.moments.length, 'moment')} in a video</span>
-          {m.moments.map((x) => (
-            <button key={x.faceId} className="btn btn-sm" onClick={() => setPlaying({ item: m.item, startAt: x.startMs })}>
-              <img src={faceUrl(x.faceId)} alt="" width={40} height={40} />
-              {duration(x.startMs / 1000)}–{duration(x.endMs / 1000)}
-            </button>
-          ))}
-        </div>
-      ))}
-      {photoIds.length > 0 && <Gallery tripId={trip.id} role={role} userId={userId} filters={{ ids: photoIds.join(',') }} archived={trip.archived} />}
-      {playing && (
-        <Viewer items={[playing.item]} index={0} onIndex={() => {}} onClose={() => setPlaying(null)} onDeleted={() => setPlaying(null)} tripId={trip.id} startAt={playing.startAt} />
-      )}
-    </section>
-  );
-}
-
-export function PeopleTab({ trip, role, me, userId }) {
+export function PeopleTab({ trip, role, me }) {
   const q = usePeople(trip.id);
   if (q.isLoading) return <Spinner />;
   const people = q.data.people;
   const mine = people.find((p) => p.isMe);
   return (
     <div>
-      <SelfieSearch trip={trip} role={role} userId={userId} />
       {mine ? (
         <div className="me-card">
           <FaceThumb faceId={mine.coverFaceId} size={64} />
@@ -106,8 +46,8 @@ export function PeopleTab({ trip, role, me, userId }) {
         <div className="people-grid">
           {people.map((p) => (
             <Link key={p.id} to={`/t/${trip.id}/people/${p.id}`} className="person">
-              <FaceThumb faceId={p.coverFaceId} size={96} name={p.name} />
-              <span className="person-name">{p.isMe ? `${p.name || 'Me'} (me)` : p.name || <span className="muted">Add name</span>}</span>
+              <FaceThumb faceId={p.coverFaceId} size={148} name={p.name} />
+              <span className="person-name">{p.isMe ? `${p.name || 'Me'} (me)` : p.name || <span className="add-name">Add name</span>}</span>
               <span className="muted small">{plural(p.count, 'photo')}</span>
             </Link>
           ))}
@@ -196,7 +136,7 @@ export function PersonView({ trip, role, userId, me }) {
         <Icon name="back" size={16} /> People
       </Link>
       <div className="person-head">
-        <FaceThumb faceId={cover} size={88} />
+        <FaceThumb faceId={cover} size={132} />
         <div className="person-head-main">
           {editingName ? (
             <form

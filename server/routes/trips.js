@@ -7,7 +7,7 @@ import { config, paths } from '../config.js';
 import { getSetting, q, tx } from '../db.js';
 import { ensureRoot, storage, storageConnected } from '../storage/index.js';
 import { bad, forbidden, HttpError, int, notFound, randomToken, safeName, sha256 } from '../util.js';
-import { deleteTripFaces } from '../faces.js';
+import { deleteTripFaces, listPeople, mediaIdsForPerson } from '../faces.js';
 
 export const tripsRouter = Router();
 tripsRouter.use('/api', requireUser);
@@ -133,6 +133,20 @@ tripsRouter.patch('/api/trips/:id', async (req, res) => {
   if (keys.length) q(`UPDATE trips SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => sets[k]), trip.id);
   if (sets.name && trip.drive_folder_id) storage.renameFolder(trip.drive_folder_id, `${safeName(sets.name)} (${trip.id})`).catch(() => {});
   res.json({ trip: tripSummary(q('SELECT * FROM trips WHERE id = ?').get(trip.id), 'admin') });
+});
+
+// Someone opened the album: whose turn is it? Shared by all members, so each opening shows the next animation.
+tripsRouter.post('/api/trips/:id/open', async (req, res) => {
+  const { trip } = requireTrip(req.user, int(req.params.id));
+  const { opens } = q('UPDATE trips SET opens = opens + 1 WHERE id = ? RETURNING opens').get(trip.id);
+  const top = (await listPeople(trip.id))
+    .filter((p) => p.with_thumb?.length)
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 6);
+  const people = await Promise.all(
+    top.map(async (p) => ({ faceId: p.with_thumb.includes(p.cover_face_id) ? p.cover_face_id : p.with_thumb[0], photos: await mediaIdsForPerson(p.id) })),
+  );
+  res.json({ turn: opens - 1, people });
 });
 
 tripsRouter.delete('/api/trips/:id', async (req, res) => {

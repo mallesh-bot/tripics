@@ -14,7 +14,8 @@ export default defineConfig({
     },
   },
   worker: { format: 'es' },
-  build: {
+  build: { assetsInlineLimit: 0, // the CSP allows no data: fonts
+
     target: 'es2022',
     chunkSizeWarningLimit: 2000,
   },

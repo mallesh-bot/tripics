@@ -65,35 +65,16 @@ function InvitePanel({ trip }) {
   return (
     <section className="card">
       <h2>
-        <Icon name="link" /> Invite people
+        Invite friends
       </h2>
-      <div className="row3">
-        <Field label="Role">
-          <select className="select" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="editor">Editor (can upload)</option>
-            <option value="viewer">Viewer (look &amp; download)</option>
-          </select>
-        </Field>
-        <Field label="Expires">
-          <select className="select" value={days} onChange={(e) => setDays(e.target.value)}>
-            <option value="1">In 1 day</option>
-            <option value="7">In 7 days</option>
-            <option value="14">In 14 days</option>
-            <option value="30">In 30 days</option>
-            <option value="0">Never</option>
-          </select>
-        </Field>
-        <Field label="Max uses">
-          <input className="input" type="number" min="1" placeholder="Unlimited" value={maxUses} onChange={(e) => setMaxUses(e.target.value)} />
-        </Field>
-      </div>
+      <p className="muted">Send them a link. They sign in with Google and can add their own photos.</p>
       <div className="row-inline wrap">
         <button className="btn btn-primary" onClick={() => create(false)} disabled={trip.archived}>
-          Create link
+          Create invite link
         </button>
         {invites.data?.invites.some((i) => !i.email) && (
           <button className="btn btn-ghost" onClick={() => create(true)} disabled={trip.archived}>
-            Reset link
+            Replace old link
           </button>
         )}
       </div>
@@ -123,6 +104,30 @@ function InvitePanel({ trip }) {
           <span className="muted small">Grants {link.role}.</span>
         </div>
       )}
+
+      <details className="invites-list">
+        <summary>Link options</summary>
+        <div className="row3">
+          <Field label="Role">
+            <select className="select" value={role} onChange={(e) => setRole(e.target.value)}>
+              <option value="editor">Editor (can upload)</option>
+              <option value="viewer">Viewer (look &amp; download)</option>
+            </select>
+          </Field>
+          <Field label="Expires">
+            <select className="select" value={days} onChange={(e) => setDays(e.target.value)}>
+              <option value="1">In 1 day</option>
+              <option value="7">In 7 days</option>
+              <option value="14">In 14 days</option>
+              <option value="30">In 30 days</option>
+              <option value="0">Never</option>
+            </select>
+          </Field>
+          <Field label="Max uses">
+            <input className="input" type="number" min="1" placeholder="Unlimited" value={maxUses} onChange={(e) => setMaxUses(e.target.value)} />
+          </Field>
+        </div>
+      </details>
 
       <form className="row-inline wrap invite-email" onSubmit={inviteEmail}>
         <input className="input" type="email" placeholder="friend@gmail.com" value={email} onChange={(e) => setEmail(e.target.value)} required aria-label="Invite by email" />
@@ -172,7 +177,7 @@ function MySettings({ trip, me }) {
   return (
     <section className="card">
       <h2>
-        <Icon name="user" /> My settings
+        My settings
       </h2>
       <label className="check">
         <input type="checkbox" checked={!me.faceOptOut} onChange={toggle} disabled={busy} />
@@ -205,7 +210,7 @@ export default function MembersTab({ trip, role, me, userId }) {
       {isAdmin && <InvitePanel trip={trip} />}
       <section className="card">
         <h2>
-          <Icon name="members" /> Members
+          Who's in
         </h2>
         {q.isLoading ? (
           <Spinner />
@@ -213,7 +218,7 @@ export default function MembersTab({ trip, role, me, userId }) {
           <ul className="member-list">
             {q.data.members.map((m) => (
               <li key={m.id} className={m.status === 'pending' ? 'pending' : ''}>
-                <Avatar user={m} size={36} />
+                <Avatar user={m} size={48} />
                 <div className="member-main">
                   <strong>
                     {m.name}

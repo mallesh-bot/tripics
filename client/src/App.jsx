@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api.js';
 import { Avatar, Icon, Spinner } from './components/ui.jsx';
@@ -21,8 +21,7 @@ function Shell({ me, children }) {
     <div className="app">
       <header className="topbar">
         <Link to="/" className="brand" aria-label="Tripics home">
-          <img src="/icon.svg" alt="" width="28" height="28" />
-          <span>Tripics</span>
+          tripics
         </Link>
         <nav className="topnav">
           <Link to="/settings" className="iconbtn" aria-label="Settings" title="Settings">
@@ -44,6 +43,11 @@ function Shell({ me, children }) {
       <UploadPanel />
     </div>
   );
+}
+
+/** A fresh Trip per album, so each one gets its own opening. */
+function TripRoute() {
+  return <Trip key={useParams().tripId} />;
 }
 
 export default function App() {
@@ -91,7 +95,7 @@ export default function App() {
     <Shell me={meQ.data}>
       <Routes>
         <Route path="/" element={<Trips />} />
-        <Route path="/t/:tripId/*" element={<Trip />} />
+        <Route path="/t/:tripId/*" element={<TripRoute />} />
         <Route path="/join/:token" element={<Join />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="*" element={<div className="page"><h1>Not found</h1><Link to="/">Back to trips</Link></div>} />

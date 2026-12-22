@@ -165,6 +165,7 @@ const migrations = [
   UPDATE members SET claimed_person_id = NULL;
   ALTER TABLE media ADD COLUMN faces_scanned INTEGER NOT NULL DEFAULT 0;
   `,
+  `ALTER TABLE trips ADD COLUMN opens INTEGER NOT NULL DEFAULT 0`, // album-opening animations take turns
 ];
 
 let depth = 0;

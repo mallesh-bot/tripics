@@ -2,11 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Virtuoso } from 'react-virtuoso';
 import { api, downloadZip, thumbUrl } from '../api.js';
-import { dayLabel, duration, plural } from '../lib/format.js';
+import { dayTitle, duration, plural } from '../lib/format.js';
 import { Empty, Icon, Spinner, useToast } from './ui.jsx';
 import Viewer from './Viewer.jsx';
 
-const GAP = 3;
+const GAP = 8;
+const shape = (it) => Math.min(2.4, Math.max(0.56, it.width && it.height ? it.width / it.height : 1));
 
 function useWidth(ref) {
   const [w, setW] = useState(0);
@@ -20,7 +21,7 @@ function useWidth(ref) {
   return w;
 }
 
-function Tile({ item, size, selected, selectMode, onClick, onLongPress }) {
+function Tile({ item, width, height, selected, selectMode, onClick, onLongPress }) {
   const [loaded, setLoaded] = useState(false);
   const [broken, setBroken] = useState(false);
   const timer = useRef();
@@ -28,7 +29,8 @@ function Tile({ item, size, selected, selectMode, onClick, onLongPress }) {
   return (
     <button
       className={`tile ${selected ? 'selected' : ''} ${selectMode ? 'selecting' : ''}`}
-      style={{ width: size, height: size }}
+      style={{ width, height }}
+      data-id={item.id}
       onClick={onClick}
       onContextMenu={(e) => {
         if (!selectMode) {
@@ -92,27 +94,40 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
   const items = useMemo(() => mediaQ.data?.pages.flatMap((p) => p.items) || [], [mediaQ.data]);
   const indexOf = useMemo(() => new Map(items.map((it, i) => [it.id, i])), [items]);
 
-  const cols = width ? Math.max(3, Math.min(10, Math.floor(width / (width < 600 ? 112 : 168)))) : 4;
-  const tile = width ? (width - GAP * (cols - 1)) / cols : 100;
-
   const rows = useMemo(() => {
     const out = [];
+    if (!width) return out;
+    const target = width < 600 ? 150 : 250;
+    const push = (list, full) => {
+      const free = width - GAP * (list.length - 1);
+      const fit = free / list.reduce((s, it) => s + shape(it), 0);
+      const height = Math.floor(full ? fit : Math.min(fit, target));
+      out.push({ type: 'row', key: `r-${list[0].id}`, height, items: list });
+    };
     let day = null;
-    let row = null;
+    let row = [];
+    // Photos keep their own shape; each row is filled to the full width, at whichever height is nearer the target.
     for (const it of items) {
       if (it.day !== day) {
+        if (row.length) push(row, false);
+        row = [];
         day = it.day;
         out.push({ type: 'header', key: `h-${day}`, day });
-        row = null;
       }
-      if (!row || row.items.length === cols) {
-        row = { type: 'row', key: `r-${it.id}`, items: [] };
-        out.push(row);
-      }
-      row.items.push(it);
+      const fitWith = (list) => (width - GAP * (list.length - 1)) / list.reduce((s, x) => s + shape(x), 0);
+      if (row.length && fitWith([...row, it]) < target) {
+        if (fitWith(row) - target < target - fitWith([...row, it])) {
+          push(row, true);
+          row = [it];
+        } else {
+          push([...row, it], true);
+          row = [];
+        }
+      } else row.push(it);
     }
+    if (row.length) push(row, false);
     return out;
-  }, [items, cols]);
+  }, [items, width]);
 
   useEffect(() => {
     if (!selectMode) setSelected(new Set());
@@ -173,7 +188,7 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
   return (
     <div className="gallery" ref={wrap}>
       <div className="gallery-tools">
-        <span className="muted">{plural(daysQ.data?.total ?? items.length, 'item')}</span>
+        <span />
         <button className={`btn btn-sm ${selectMode ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setSelectMode((s) => !s)}>
           <Icon name="select" size={16} /> {selectMode ? 'Done' : 'Select'}
         </button>
@@ -189,8 +204,8 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
             r.type === 'header' ? (
               <div className="day-head">
                 <div>
-                  <strong>{dayLabel(r.day)}</strong>
-                  {dayCounts[r.day] != null && <span className="muted"> · {dayCounts[r.day]}</span>}
+                  <h2>{dayTitle(r.day)}</h2>
+                  {dayCounts[r.day] != null && <span className="muted small">{plural(dayCounts[r.day], 'item')}</span>}
                 </div>
                 {selectMode ? (
                   <button
@@ -209,7 +224,7 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
                   </button>
                 ) : (
                   <button className="btn btn-xs btn-ghost" onClick={() => downloadZip(tripId, { ...noDay, day: r.day })} title="Download this day as a zip">
-                    <Icon name="download" size={14} /> Day
+                    <Icon name="download" size={15} /> Download day
                   </button>
                 )}
               </div>
@@ -219,7 +234,8 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
                   <Tile
                     key={it.id}
                     item={it}
-                    size={tile}
+                    width={Math.floor(shape(it) * r.height)}
+                    height={r.height}
                     selected={selected.has(it.id)}
                     selectMode={selectMode}
                     onClick={() => (selectMode ? toggle(it.id) : setViewerIndex(indexOf.get(it.id)))}

@@ -406,6 +406,14 @@ describe('faces and people', () => {
     assert.equal((await viewer.get(`/api/people/${ids.p1}`)).data.count, 2);
   });
 
+  test('album openings take turns across members', async () => {
+    const a = await viewer.post(`/api/trips/${tripId}/open`);
+    const b = await editor.post(`/api/trips/${tripId}/open`);
+    assert.equal(b.data.turn, a.data.turn + 1);
+    assert.ok(Array.isArray(a.data.people));
+    assert.equal((await outsider.post(`/api/trips/${tripId}/open`)).status, 404);
+  });
+
   test('rename is editor+; viewers cannot', async () => {
     assert.equal((await viewer.patch(`/api/people/${ids.p1}`, { name: 'Rahul' })).status, 403);
     assert.equal((await editor.patch(`/api/people/${ids.p1}`, { name: 'Rahul' })).status, 200);

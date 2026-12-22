@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, downloadZip, thumbUrl } from '../api.js';
 import { useMe } from '../App.jsx';
+import AlbumIntro from '../components/AlbumIntro.jsx';
 import Gallery from '../components/Gallery.jsx';
-import { Field, Icon, Menu, Modal, Spinner, useToast } from '../components/ui.jsx';
-import { bytes, dateRange, plural } from '../lib/format.js';
+import { FaceThumb, Field, Icon, Menu, Modal, Spinner, useToast } from '../components/ui.jsx';
+import { bytes, dateRange, dayLabel, plural } from '../lib/format.js';
 import { filesFromDrop, uploader } from '../lib/uploader.js';
 import { TripForm } from './Trips.jsx';
 import { PeopleTab, PersonView } from './TripPeople.jsx';
@@ -50,7 +51,7 @@ function Filters({ tripId, uploaders, value, onChange }) {
           <option value="">All days</option>
           {days.data.days.map((d) => (
             <option key={d.day} value={d.day}>
-              {d.day} ({d.n})
+              {dayLabel(d.day)} ({d.n})
             </option>
           ))}
         </select>
@@ -60,6 +61,22 @@ function Filters({ tripId, uploaders, value, onChange }) {
           Clear
         </button>
       )}
+    </div>
+  );
+}
+
+/** The people in this trip, on its cover. */
+function CoverFaces({ tripId }) {
+  const q = useQuery({ queryKey: ['people', tripId], queryFn: () => api.get(`/api/trips/${tripId}/people`) });
+  const people = (q.data?.people || []).filter((p) => p.coverFaceId).slice(0, 7);
+  if (!people.length) return null;
+  return (
+    <div className="cover-faces">
+      {people.map((p) => (
+        <Link key={p.id} to={`/t/${tripId}/people/${p.id}`} aria-label={`Photos of ${p.name || 'this person'}`} title={p.name || undefined}>
+          <FaceThumb faceId={p.coverFaceId} size={46} />
+        </Link>
+      ))}
     </div>
   );
 }
@@ -110,6 +127,8 @@ export default function Trip() {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmName, setConfirmName] = useState('');
+  const { pathname } = useLocation();
+  const [opening] = useState(() => /^\/t\/\d+\/?$/.test(pathname)); // only when arriving at the photos, not from a tab
 
   const trip = tripQ.data?.trip;
   const role = trip?.role;
@@ -204,20 +223,22 @@ export default function Trip() {
 
   return (
     <div className="page page-trip">
-      <div className="trip-head">
-        {trip.coverMediaId && <img className="trip-head-cover" src={thumbUrl(trip.coverMediaId, 400)} alt="" />}
-        <div className="trip-head-text">
+      {opening && trip.itemCount >= 3 && <AlbumIntro tripId={tripId} name={trip.name} />}
+      <header className="cover">
+        <img src={trip.coverMediaId ? thumbUrl(trip.coverMediaId, 1600) : '/landing/meadow-soft.jpg'} alt="" />
+        <div className="cover-text">
           <h1>{trip.name}</h1>
-          <p className="muted small">
-            {[dateRange(trip.startDate, trip.endDate), plural(trip.itemCount, 'item'), bytes(trip.totalBytes)].filter(Boolean).join(' · ')}
-            {trip.archived && <span className="badge"> Archived · read-only</span>}
+          <p>
+            {[dateRange(trip.startDate, trip.endDate), trip.itemCount ? plural(trip.itemCount, 'item') : 'No photos yet', trip.totalBytes > 0 && bytes(trip.totalBytes)].filter(Boolean).join(', ')}
+            {trip.archived && ' (archived, read-only)'}
           </p>
+          <CoverFaces tripId={tripId} />
         </div>
-        <div className="trip-head-actions">
+        <div className="cover-actions">
           {canUpload && (
             <>
               <button className="btn btn-primary" onClick={() => fileInput.current.click()}>
-                <Icon name="upload" size={18} /> <span className="hide-sm">Upload</span>
+                <Icon name="upload" size={18} /> Add photos
               </button>
               <input ref={fileInput} type="file" multiple accept="image/*,video/*,.heic,.heif,.mov,.dng" hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ''))} />
               <input ref={folderInput} type="file" webkitdirectory="" directory="" multiple hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ''))} />
@@ -235,7 +256,7 @@ export default function Trip() {
             ]}
           />
         </div>
-      </div>
+      </header>
 
       <nav className="tabs">
         <NavLink end to={`/t/${tripId}`} className="tab">
@@ -245,13 +266,13 @@ export default function Trip() {
           <Icon name="people" size={18} /> People
         </NavLink>
         <NavLink to={`/t/${tripId}/members`} className="tab">
-          <Icon name="members" size={18} /> Members <span className="muted">{trip.memberCount}</span>
+          <Icon name="members" size={18} /> Members
         </NavLink>
       </nav>
 
       <Routes>
         <Route index element={<PhotosTab trip={trip} role={role} uploaders={tripQ.data.uploaders} userId={me.user.id} onUpload={() => fileInput.current?.click()} />} />
-        <Route path="people" element={<PeopleTab trip={trip} role={role} me={tripQ.data.me} userId={me.user.id} />} />
+        <Route path="people" element={<PeopleTab trip={trip} role={role} me={tripQ.data.me} />} />
         <Route path="people/:personId" element={<PersonView trip={trip} role={role} userId={me.user.id} me={tripQ.data.me} />} />
         <Route path="members" element={<MembersTab trip={trip} role={role} me={tripQ.data.me} userId={me.user.id} />} />
       </Routes>

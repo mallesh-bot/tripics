@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api.js';
 import { dateRange } from '../lib/format.js';
 import { Spinner } from '../components/ui.jsx';
-import { SignIn } from './Login.jsx';
+import { Landing, SignIn } from './Login.jsx';
 
 export function PrivacyNote() {
   return (
@@ -30,15 +30,13 @@ export default function Join({ signedOut }) {
 
   if (signedOut) {
     return (
-      <div className="auth-screen">
-        <div className="auth-card">
-          <img src="/icon.svg" alt="" width="56" height="56" />
-          <h1>You're invited</h1>
-          <p className="lead">Sign in to see the trip and join it.</p>
-          <SignIn returnTo={`/join/${token2}`} />
-          <PrivacyNote />
-        </div>
-      </div>
+      <Landing title="You're invited.">
+        <p>Sign in to see the trip and join it.</p>
+        <SignIn returnTo={`/join/${token2}`} />
+        <p className="landing-fine">
+          Your uploads are kept in the trip owner's Google Drive, and faces are grouped inside this trip only. <Link to="/privacy">How it works</Link>
+        </p>
+      </Landing>
     );
   }
 

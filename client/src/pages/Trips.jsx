@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, thumbUrl } from '../api.js';
 import { useMe } from '../App.jsx';
-import { bytes, dateRange, plural } from '../lib/format.js';
+import { dateRange, plural } from '../lib/format.js';
 import { Empty, Field, Icon, Modal, Spinner } from '../components/ui.jsx';
 
 export function TripForm({ initial = {}, onSubmit, submitLabel, busy, error }) {
@@ -67,7 +67,7 @@ export default function Trips() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>Trips</h1>
+        <h1>Your trips</h1>
         {me.canCreateTrips && (
           <button className="btn btn-primary" onClick={() => setCreating(true)}>
             <Icon name="plus" size={18} /> New trip
@@ -101,17 +101,12 @@ export default function Trips() {
           {trips.map((t) => (
             <Link key={t.id} to={`/t/${t.id}`} className="trip-card">
               <div className="trip-cover">
-                {t.coverMediaId ? <img src={thumbUrl(t.coverMediaId, 1600)} alt="" loading="lazy" /> : <Icon name="photos" size={40} />}
+                {t.coverMediaId ? <img src={thumbUrl(t.coverMediaId, 1600)} alt="" /> : <img src="/landing/meadow-soft.jpg" alt="" />}
                 {t.archived && <span className="badge badge-dark">Archived</span>}
               </div>
               <div className="trip-info">
-                <div className="trip-title">
-                  <h2>{t.name}</h2>
-                  <span className={`role role-${t.role}`}>{t.role}</span>
-                </div>
-                <p className="muted small">
-                  {[dateRange(t.startDate, t.endDate), plural(t.itemCount, 'item'), bytes(t.totalBytes), plural(t.memberCount, 'member')].filter(Boolean).join(' · ')}
-                </p>
+                <h2>{t.name}</h2>
+                <p>{[dateRange(t.startDate, t.endDate), t.itemCount ? plural(t.itemCount, 'item') : 'No photos yet', t.memberCount > 1 && plural(t.memberCount, 'friend')].filter(Boolean).join(', ')}</p>
               </div>
             </Link>
           ))}

@@ -19,6 +19,14 @@ export function dayLabel(d) {
   return parseDay(d).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+/** A day as a heading: "Monday, 26 October". */
+export function dayTitle(d) {
+  if (!d) return 'Unknown date';
+  const date = parseDay(d);
+  const year = date.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
+  return date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', ...year });
+}
+
 export function dateRange(start, end) {
   if (!start && !end) return '';
   const o = { day: 'numeric', month: 'short', year: 'numeric' };

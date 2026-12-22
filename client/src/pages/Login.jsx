@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api.js';
-import { Spinner } from '../components/ui.jsx';
+import { Spinner, useMediaQuery } from '../components/ui.jsx';
 
 export function GoogleButton({ returnTo = '/' }) {
   return (
@@ -13,7 +13,7 @@ export function GoogleButton({ returnTo = '/' }) {
         <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2c-2 1.5-4.5 2.4-7.2 2.4-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
         <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" />
       </svg>
-      Sign in with Google
+      Continue with Google
     </a>
   );
 }
@@ -55,22 +55,39 @@ export function SignIn({ returnTo }) {
   );
 }
 
+/** Full-screen living meadow. Phones held upright get their own crop; reduced motion gets the still. */
+export function Landing({ title, children }) {
+  const clip = `/landing/meadow${useMediaQuery('(orientation: portrait)') ? '-tall' : ''}`;
+  const still = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const video = useRef();
+  useEffect(() => {
+    video.current?.play().catch(() => {}); // low-power mode can refuse; the poster stays
+  }, [clip, still]);
+  return (
+    <div className="landing" style={{ backgroundImage: `url(${clip}.jpg)` }}>
+      {!still && <video key={clip} ref={video} className="landing-video" src={`${clip}.mp4`} poster={`${clip}.jpg`} autoPlay muted loop playsInline aria-hidden="true" tabIndex={-1} />}
+      <header className="landing-top">
+        <span className="landing-logo">tripics</span>
+        <Link to="/privacy">Privacy</Link>
+      </header>
+      <main className="landing-main">
+        <h1>{title}</h1>
+        {children}
+      </main>
+    </div>
+  );
+}
+
 export default function Login() {
   const [params] = useSearchParams();
   const returnTo = params.get('returnTo') || '/';
   const error = params.get('error');
   return (
-    <div className="auth-screen">
-      <div className="auth-card">
-        <img src="/icon.svg" alt="" width="64" height="64" />
-        <h1>Tripics</h1>
-        <p className="lead">One album per trip. Everyone's photos and videos, in original quality, sorted and grouped by face.</p>
-        {error && <p className="error-text">{error}</p>}
-        <SignIn returnTo={returnTo} />
-        <p className="muted small">
-          Invite only. We only read your name, email and profile photo. <Link to="/privacy">Privacy</Link>
-        </p>
-      </div>
-    </div>
+    <Landing title="Go touch some grass.">
+      <p>One private album per trip. Everyone adds their photos and videos, and everyone keeps the originals.</p>
+      {error && <p className="landing-error" role="alert">{error}</p>}
+      <SignIn returnTo={returnTo} />
+      <p className="landing-fine">Invite only. We only read your name, email and profile photo.</p>
+    </Landing>
   );
 }
