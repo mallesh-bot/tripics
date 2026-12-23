@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, faceUrl, thumbUrl } from '../api.js';
+import { cards3d } from './cards3d.js';
 
-// Five album openings that take turns. Each one is a pose function: where print i is at time u (0..1).
+// Seven album openings that take turns. Each one is a pose function: where print i is at time u (0..1);
+// 'turn' and 'tunnel' have no pose here because they use 3D cards instead (cards3d.js).
 // They all finish the same way, with every photo flying into its real tile in the gallery below.
 const SHOW = 2100;
 const LAND = 1000;
@@ -108,6 +110,8 @@ const VARIANTS = [
       return { x: c.x + Math.cos(a) * R, y: c.y + Math.sin(a) * R, z: Math.sin(a), r: Math.cos(a) * 0.25, s: c.size * 0.72, a: k };
     },
   },
+  { name: 'turn', count: 40, show: 3700 },
+  { name: 'tunnel', count: 60, show: 3500 },
 ];
 
 const load = (src) =>
@@ -165,7 +169,7 @@ export default function AlbumIntro({ tripId, name }) {
       let ready = 0;
       const loading = unique.map(async (m, i) => {
         const img = await load(thumbUrl(m.id));
-        if (img) sprites[i] = makeSprite(img);
+        if (img) sprites[i] = v.pose ? makeSprite(img) : img;
         ready++;
       });
       const faces = v.name === 'faces' ? turn.people.map((p) => ({ ...p, img: null })) : [];
@@ -201,6 +205,8 @@ export default function AlbumIntro({ tripId, name }) {
       for (const x of Object.values(member)) x.of = sizes[x.index];
       const ctx = { W, H, S, groups, member };
 
+      const cards = !v.pose && cards3d({ scene: v.name, host: box.current, media: unique, images: sprites, W, H, rand, out, inOut });
+
       const start = performance.now();
       let land = null; // time the landing began
       let tiles = null;
@@ -208,10 +214,10 @@ export default function AlbumIntro({ tripId, name }) {
 
       const frame = (now) => {
         if (stopped) return;
-        const u = clamp((now - start) / SHOW);
+        const u = clamp((now - start) / (v.show || SHOW));
         if (land === null && (u >= 1 || skipAt)) {
           land = now;
-          from = Array.from({ length: n }, (_, i) => v.pose(i, n, u, ctx));
+          from = v.pose && Array.from({ length: n }, (_, i) => v.pose(i, n, u, ctx));
           tiles = new Map([...document.querySelectorAll('.tile[data-id]')].map((t) => [Number(t.dataset.id), t.getBoundingClientRect()]));
           box.current.classList.add('landing-now');
         }
@@ -220,8 +226,9 @@ export default function AlbumIntro({ tripId, name }) {
         g.clearRect(0, 0, W, H);
         sky.current.style.opacity = 1 - inOut((L - 0.3) / 0.6); // clears as the photos reach their tiles
 
+        if (cards) cards(u, L, tiles);
         const poses = [];
-        for (let i = 0; i < n; i++) {
+        for (let i = 0; !cards && i < n; i++) {
           const sp = sprites[i % unique.length];
           if (!sp) continue;
           let p = from ? from[i] : v.pose(i, n, u, ctx);

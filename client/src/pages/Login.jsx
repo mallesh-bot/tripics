@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api.js';
 import { Spinner, useMediaQuery } from '../components/ui.jsx';
+import { JOURNEY, startDoor } from '../landing/door.js';
 
 export function GoogleButton({ returnTo = '/' }) {
   return (
@@ -55,21 +56,11 @@ export function SignIn({ returnTo }) {
   );
 }
 
-/** Full-screen living meadow. Phones held upright get their own crop; reduced motion gets the still. */
+/** The meadow as a still picture: for invites, reduced motion, and devices that cannot draw the living one. */
 export function Landing({ title, children }) {
-  const clip = `/landing/meadow${useMediaQuery('(orientation: portrait)') ? '-tall' : ''}`;
-  const still = useMediaQuery('(prefers-reduced-motion: reduce)');
-  const video = useRef();
-  useEffect(() => {
-    video.current?.play().catch(() => {}); // low-power mode can refuse; the poster stays
-  }, [clip, still]);
   return (
-    <div className="landing" style={{ backgroundImage: `url(${clip}.jpg)` }}>
-      {!still && <video key={clip} ref={video} className="landing-video" src={`${clip}.mp4`} poster={`${clip}.jpg`} autoPlay muted loop playsInline aria-hidden="true" tabIndex={-1} />}
-      <header className="landing-top">
-        <span className="landing-logo">tripics</span>
-        <Link to="/privacy">Privacy</Link>
-      </header>
+    <div className="landing">
+      <LandingTop />
       <main className="landing-main">
         <h1>{title}</h1>
         {children}
@@ -78,16 +69,127 @@ export function Landing({ title, children }) {
   );
 }
 
+function LandingTop({ children }) {
+  return (
+    <header className="landing-top">
+      <span className="landing-logo">tripics</span>
+      <span className="landing-links">
+        <Link to="/privacy">Privacy</Link>
+        {children}
+      </span>
+    </header>
+  );
+}
+
+function About() {
+  return (
+    <section className="about">
+      <h2>One private album for the whole trip.</h2>
+      <p className="about-lead">
+        After a trip, the photos end up scattered across everyone's phones. Tripics puts them back together: one album, everyone adds theirs, and everyone can keep them all.
+      </p>
+      <div className="about-facts">
+        <div>
+          <h3>Full quality</h3>
+          <p>Photos and videos stay exactly as they were taken. What you download is the original.</p>
+        </div>
+        <div>
+          <h3>Finds your face</h3>
+          <p>Photos are grouped by who's in them, so you can go straight to the ones with you.</p>
+        </div>
+        <div>
+          <h3>Only your friends</h3>
+          <p>People join with an invite link. Nobody else can see the album.</p>
+        </div>
+      </div>
+      <footer>
+        <span className="landing-logo">tripics</span>
+        <Link to="/privacy">Privacy</Link>
+      </footer>
+    </section>
+  );
+}
+
+const CAPTIONS = ['The hills.', 'The sea.', 'The city.', 'The night drive.'];
+
+/** The front page: a door in a meadow that flies up, opens once, and leads through to sign-in as you scroll. */
+function DoorPage({ tall, error, returnTo, onFail }) {
+  const root = useRef();
+  const [ready, setReady] = useState(false);
+  useEffect(() => startDoor(root.current, { tall, onReady: () => setReady(true), onFail }), [tall, onFail]);
+  const toSignIn = () => window.scrollTo(0, root.current.offsetTop + JOURNEY * root.current.firstElementChild.clientHeight);
+  useEffect(() => {
+    if (error) toSignIn();
+  }, [error]);
+  return (
+    <>
+      <div className={`journey ${ready ? 'ready' : ''}`} ref={root} style={{ '--screens': JOURNEY + 1 }}>
+        <div className="journey-stage" data-door="stage">
+          <canvas data-door="back" aria-hidden="true" />
+          <canvas data-door="lake" aria-hidden="true" />
+          <div className="door-shade" data-door="shade" />
+          <div className="door" data-door="door" aria-hidden="true">
+            <div className="door-view" data-door="pic">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <img key={i} alt="" />
+              ))}
+            </div>
+            <canvas data-door="leaf" />
+          </div>
+          <canvas className="door-front" data-door="front" aria-hidden="true" />
+          <canvas className="door-air" data-door="air" aria-hidden="true" />
+          <div className="door-camp" data-door="camp" aria-hidden="true">
+            <img alt="" />
+          </div>
+          <LandingTop>
+            <button type="button" className="landing-signin" onClick={toSignIn}>
+              Sign in
+            </button>
+          </LandingTop>
+          <div className="door-copy" data-door="copy">
+            <h1>Go touch some grass.</h1>
+            <p>Then put everyone's photos from the trip in one private album.</p>
+          </div>
+          <p className="door-hint" data-door="hint">
+            Scroll to open the door
+          </p>
+          {CAPTIONS.map((c) => (
+            <p key={c} className="door-caption" data-door="caption">
+              {c}
+            </p>
+          ))}
+          <main className="door-end" data-door="end">
+            <h2>Every trip, behind one door.</h2>
+            <p>Sign in to see your trips and add your photos.</p>
+            {error && <p className="landing-error" role="alert">{error}</p>}
+            <SignIn returnTo={returnTo} />
+            <p className="landing-fine">Invite only. We only read your name, email and profile photo.</p>
+          </main>
+        </div>
+      </div>
+      <About />
+    </>
+  );
+}
+
 export default function Login() {
   const [params] = useSearchParams();
   const returnTo = params.get('returnTo') || '/';
   const error = params.get('error');
+  const tall = useMediaQuery('(max-aspect-ratio: 4/5)');
+  const calm = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const [failed, setFailed] = useState(false);
+  const onFail = useCallback(() => setFailed(true), []);
+  if (!calm && !failed) return <DoorPage key={tall} tall={tall} error={error} returnTo={returnTo} onFail={onFail} />;
   return (
-    <Landing title="Go touch some grass.">
-      <p>One private album per trip. Everyone adds their photos and videos, and everyone keeps the originals.</p>
-      {error && <p className="landing-error" role="alert">{error}</p>}
-      <SignIn returnTo={returnTo} />
-      <p className="landing-fine">Invite only. We only read your name, email and profile photo.</p>
-    </Landing>
+    <>
+      <Landing title="Go touch some grass.">
+        <p>Then put everyone's photos from the trip in one private album.</p>
+        {error && <p className="landing-error" role="alert">{error}</p>}
+        <SignIn returnTo={returnTo} />
+        <p className="landing-fine">Invite only. We only read your name, email and profile photo.</p>
+      </Landing>
+      <About />
+    </>
   );
 }
