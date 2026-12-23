@@ -34,8 +34,18 @@ export const config = {
   backupKeep: num(env.BACKUP_KEEP, 14),
   sessionDays: 30,
   rateLimit: {
-    authPer10Min: num(env.RATE_AUTH_PER_10MIN, 20),
+    authPer10Min: num(env.RATE_AUTH_PER_10MIN, 60), // friends on one mobile network can share an address
     apiPerMin: num(env.RATE_API_PER_MIN, 600),
+    ipPerMin: num(env.RATE_IP_PER_MIN, 3000),
+  },
+  // Per person; the site owner has no daily data limit.
+  limits: {
+    uploadGbPerDay: num(env.UPLOAD_GB_PER_DAY, 25),
+    downloadGbPerDay: num(env.DOWNLOAD_GB_PER_DAY, 25),
+    trips: num(env.MAX_TRIPS_PER_USER, 50),
+    members: num(env.MAX_MEMBERS_PER_TRIP, 200),
+    openUploads: num(env.MAX_OPEN_UPLOADS, 100),
+    freeDiskGb: num(env.MIN_FREE_DISK_GB, 2),
   },
 };
 
@@ -56,6 +66,8 @@ export const paths = {
 };
 for (const p of Object.values(paths)) mkdirSync(p, { recursive: true });
 
-if (!config.devMode && (config.sessionSecret.startsWith('dev-') || !env.TOKEN_KEY)) {
-  console.warn('[config] SESSION_SECRET and TOKEN_KEY must be set to strong random values in production');
+// TOKEN_KEY protects everyone's Google Drive connection, so a public site must not start with the default.
+if (!config.devMode && (env.TOKEN_KEY || '').length < 32) {
+  if (config.secureCookies) throw new Error('Set TOKEN_KEY in .env to a strong random value (see .env.example).');
+  console.warn('[config] TOKEN_KEY must be set to a strong random value in production');
 }

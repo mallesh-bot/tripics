@@ -249,14 +249,16 @@ export default function Trip() {
               canUpload && { label: 'Upload a folder', icon: 'folder', onClick: () => folderInput.current.click() },
               trip.itemCount > 0 && { label: 'Download whole trip', icon: 'download', onClick: () => downloadZip(tripId, { all: 1 }) },
               role === 'admin' && !trip.archived && { label: 'Edit trip', icon: 'edit', onClick: () => setEditing(true) },
-              role === 'admin' && !trip.archived && { label: 'Re-run face grouping', icon: 'refresh', onClick: recluster },
+              role === 'admin' && !trip.archived && trip.facesOn && { label: 'Re-run face grouping', icon: 'refresh', onClick: recluster },
               role === 'admin' && { label: trip.archived ? 'Unarchive' : 'Archive (read-only)', icon: 'archive', onClick: () => update.mutate({ archived: !trip.archived }) },
-              tripQ.data.me.isMember && !me.user.isOwner && { label: 'Leave trip', icon: 'logout', onClick: leave },
-              role === 'admin' && { label: 'Delete trip', icon: 'trash', danger: true, onClick: () => setDeleting(true) },
+              tripQ.data.me.isMember && !trip.isOwner && { label: 'Leave trip', icon: 'logout', onClick: leave },
+              trip.isOwner && { label: 'Delete trip', icon: 'trash', danger: true, onClick: () => setDeleting(true) },
             ]}
           />
         </div>
       </header>
+
+      {!trip.ownerDriveConnected && !trip.isOwner && <p className="notice">Uploads and original downloads are paused until {trip.ownerName} reconnects Google Drive.</p>}
 
       <nav className="tabs">
         <NavLink end to={`/t/${tripId}`} className="tab">
@@ -307,7 +309,7 @@ export default function Trip() {
           }
         >
           <p>
-            This deletes the trip, its members, people and thumbnails. The {plural(trip.itemCount, 'original')} ({bytes(trip.totalBytes)}) move to the owner's Google Drive trash.
+            This deletes the trip, its members, people and thumbnails. The {plural(trip.itemCount, 'original')} ({bytes(trip.totalBytes)}) move to your Google Drive trash.
           </p>
           <Field label={`Type "${trip.name}" to confirm`}>
             <input className="input" value={confirmName} onChange={(e) => setConfirmName(e.target.value)} autoComplete="off" />

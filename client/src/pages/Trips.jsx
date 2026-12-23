@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, thumbUrl } from '../api.js';
 import { useMe } from '../App.jsx';
@@ -49,11 +49,29 @@ export function TripForm({ initial = {}, onSubmit, submitLabel, busy, error }) {
   );
 }
 
+/** The one step before a first trip: joining friends' trips never needs it. */
+function ConnectDrive() {
+  return (
+    <div className="stack">
+      <p>Your trips are kept in your own Google Drive, in full original quality. Connect it once, then invite your friends.</p>
+      <ul className="ticks">
+        <li>Tripics can only see the files it puts there, nothing else in your Drive.</li>
+        <li>Photos your friends add also use your Drive space.</li>
+        <li>You can disconnect at any time. Your files stay in your Drive.</li>
+      </ul>
+      <a className="btn btn-primary" href={`/auth/drive?returnTo=${encodeURIComponent('/?new=1')}`}>
+        <Icon name="cloud" size={18} /> Connect Google Drive
+      </a>
+    </div>
+  );
+}
+
 export default function Trips() {
   const me = useMe().data;
   const qc = useQueryClient();
   const nav = useNavigate();
-  const [creating, setCreating] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const [creating, setCreating] = useState(params.get('new') === '1');
   const tripsQ = useQuery({ queryKey: ['trips'], queryFn: () => api.get('/api/trips') });
   const create = useMutation({
     mutationFn: (body) => api.post('/api/trips', body),
@@ -87,7 +105,7 @@ export default function Trips() {
         <Empty icon="photos" title="No trips yet">
           {me.canCreateTrips ? (
             <>
-              <p>Create a trip, then invite friends with a link.</p>
+              <p>Create a trip and invite friends with a link. If a friend invited you, open their link.</p>
               <button className="btn btn-primary" onClick={() => setCreating(true)}>
                 <Icon name="plus" size={18} /> New trip
               </button>
@@ -106,7 +124,7 @@ export default function Trips() {
               </div>
               <div className="trip-info">
                 <h2>{t.name}</h2>
-                <p>{[dateRange(t.startDate, t.endDate), t.itemCount ? plural(t.itemCount, 'item') : 'No photos yet', t.memberCount > 1 && plural(t.memberCount, 'friend')].filter(Boolean).join(', ')}</p>
+                <p>{[dateRange(t.startDate, t.endDate), t.itemCount ? plural(t.itemCount, 'item') : 'No photos yet', t.memberCount > 1 && plural(t.memberCount, 'friend'), !t.isOwner && `by ${t.ownerName.split(' ')[0]}`].filter(Boolean).join(', ')}</p>
               </div>
             </Link>
           ))}
@@ -114,8 +132,18 @@ export default function Trips() {
       )}
 
       {creating && (
-        <Modal title="New trip" onClose={() => setCreating(false)}>
-          <TripForm onSubmit={(b) => create.mutate(b)} submitLabel="Create trip" busy={create.isPending} error={create.error?.message} />
+        <Modal
+          title={me.driveConnected ? 'New trip' : 'Connect your Google Drive'}
+          onClose={() => {
+            setCreating(false);
+            setParams({}, { replace: true });
+          }}
+        >
+          {me.driveConnected ? (
+            <TripForm onSubmit={(b) => create.mutate(b)} submitLabel="Create trip" busy={create.isPending} error={create.error?.message} />
+          ) : (
+            <ConnectDrive />
+          )}
         </Modal>
       )}
     </div>

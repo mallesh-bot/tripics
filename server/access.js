@@ -5,12 +5,9 @@ import { forbidden, HttpError, notFound } from './util.js';
 
 const RANK = { viewer: 1, editor: 2, admin: 3 };
 
-/** Effective role of user in trip, or null. The Owner is implicitly admin of every trip. */
+/** Role of user in trip, or null. Nobody sees a trip they aren't in, the site owner included. */
 export function roleIn(user, tripId) {
   if (!user) return null;
-  const trip = q('SELECT id FROM trips WHERE id = ?').get(tripId);
-  if (!trip) return null;
-  if (user.is_owner) return 'admin';
   const m = q("SELECT role FROM members WHERE trip_id = ? AND user_id = ? AND status = 'active'").get(tripId, user.id);
   return m ? m.role : null;
 }

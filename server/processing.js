@@ -11,7 +11,8 @@ import { paths } from './config.js';
 import { q } from './db.js';
 import { enqueueFaces } from './faceJobs.js';
 import { cropFaceThumbs } from './faces.js';
-import { storage } from './storage/index.js';
+import { fairQueue } from './limits.js';
+import { tripStorage } from './storage/index.js';
 import { naiveLocal } from './util.js';
 import { decodable } from './vision/pipeline.js';
 
@@ -30,30 +31,42 @@ const ffprobeAvailable = hasBin('ffprobe');
 if (!ffmpegAvailable) console.warn('[processing] ffmpeg not found: videos will have no poster frame');
 
 // ---------- queue ----------
-const queue = [];
+const queue = fairQueue();
 const queued = new Set();
 let running = 0;
+let videoRunning = false; // one video at a time, so photos always have a free slot
 const CONCURRENCY = 2;
 
 export function enqueue(mediaId) {
-  if (queued.has(mediaId)) return;
+  const media = q('SELECT uploader_id, kind FROM media WHERE id = ?').get(mediaId);
+  if (!media || queued.has(mediaId)) return;
   queued.add(mediaId);
-  queue.push(mediaId);
+  queue.push({ id: mediaId, who: media.uploader_id, video: media.kind === 'video' });
   pump();
 }
 export const queueLength = () => queue.length + running;
 
 function pump() {
-  while (running < CONCURRENCY && queue.length) {
-    const id = queue.shift();
+  while (running < CONCURRENCY) {
+    const job = queue.take((j) => !(j.video && videoRunning));
+    if (!job) return;
+    const { id } = job;
     running++;
+    if (job.video) videoRunning = true;
     processMedia(id)
-      .catch((err) => {
+      .catch(async (err) => {
         console.error('[processing] media', id, err);
         q("UPDATE media SET status = 'failed', error = ? WHERE id = ? AND status = 'processing'").run(String(err.message || err).slice(0, 500), id);
+        // A failed item is uploaded again from scratch, so its temporary copy is of no use.
+        const left = q("SELECT u.id, u.tmp_path FROM uploads u JOIN media m ON m.id = u.media_id WHERE m.id = ? AND m.status = 'failed'").get(id);
+        if (left) {
+          q('DELETE FROM uploads WHERE id = ?').run(left.id);
+          await rm(left.tmp_path, { force: true }).catch(() => {});
+        }
       })
       .finally(() => {
         running--;
+        if (job.video) videoRunning = false;
         queued.delete(id);
         pump();
       });
@@ -75,14 +88,15 @@ async function hashFile(p) {
 
 async function downloadToTmp(media) {
   const out = join(paths.tmp, `rebuild_${media.id}`);
-  const { stream } = await storage.download(media.drive_file_id);
+  const { stream } = await tripStorage(media.trip_id).download(media.drive_file_id);
   await pipeline(stream, createWriteStream(out));
   return out;
 }
 
-function run(cmd, args) {
+// Uploaded files are untrusted: no network access for ffmpeg, and a stuck or endless file is stopped.
+function run(cmd, args, timeout = 60_000) {
   return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(cmd, ['-protocol_whitelist', 'file,pipe', ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
     const out = [];
     const err = [];
     p.stdout.on('data', (d) => out.push(d));
@@ -186,7 +200,7 @@ export async function makePlayback(media, file) {
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-maxrate', '2500k', '-bufsize', '5000k', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '96k',
       '-movflags', '+faststart', '-f', 'mp4', part, // faststart: playback begins before the whole file arrives
-    ]);
+    ], 2 * 3600_000);
     await rename(part, out);
   } finally {
     await rm(part, { force: true });
@@ -217,7 +231,7 @@ async function processMedia(mediaId) {
       if (h.sha256 !== media.sha256) problems.push('SHA-256 mismatch');
       if (media.md5 && h.md5 !== media.md5) problems.push('Drive MD5 mismatch');
       if (problems.length) {
-        await storage.trash(media.drive_file_id).catch(() => {});
+        await tripStorage(media.trip_id).trash(media.drive_file_id).catch(() => {});
         q("UPDATE media SET status = 'failed', error = ? WHERE id = ?").run('Verification failed: ' + problems.join(', '), media.id);
         q('DELETE FROM uploads WHERE media_id = ?').run(media.id);
         return;

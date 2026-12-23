@@ -1,4 +1,15 @@
 # HTTPS via automatic Let's Encrypt (NFR-S1). The app itself sets HSTS, CSP and the other headers.
+{
+	servers {
+		# Drop clients that hold a connection open by sending very slowly.
+		timeouts {
+			read_header 10s
+			read_body 6m
+			idle 2m
+		}
+	}
+}
+
 {$DOMAIN} {
 	# Caddy only compresses text-like types by default, so photos/videos pass through untouched.
 	encode zstd gzip

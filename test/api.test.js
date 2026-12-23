@@ -18,6 +18,9 @@ Object.assign(process.env, {
   GOOGLE_CLIENT_ID: '',
   RATE_API_PER_MIN: '100000',
   RATE_AUTH_PER_10MIN: '100000',
+  RATE_IP_PER_MIN: '100000',
+  UPLOAD_GB_PER_DAY: '1',
+  DOWNLOAD_GB_PER_DAY: '1',
   ENV_FILE: join(dataDir, 'none.env'),
   MODELS_DIR: join(dataDir, 'no-models'), // faces are injected below; faces.test.js covers the models
   DATABASE_URL: '',
@@ -28,6 +31,11 @@ const sharp = (await import('sharp')).default;
 const { addFaces } = await import('../server/faces.js');
 const { closeFaceDb } = await import('../server/faceDb.js');
 const { q } = await import('../server/db.js');
+const { addUsage, fairQueue, ipKey } = await import('../server/limits.js');
+const { rateLimiter } = await import('../server/util.js');
+const { safeReturn } = await import('../server/auth.js');
+const { config } = await import('../server/config.js');
+const { existsSync, readdirSync } = await import('node:fs');
 
 let server;
 let base;
@@ -92,8 +100,8 @@ async function makeJpeg(seed, w = 640, h = 480, noisy = false) {
 }
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
-async function upload(client, buf, name, mime = 'image/jpeg') {
-  const start = await client.post(`/api/trips/${tripId}/uploads`, {
+async function upload(client, buf, name, mime = 'image/jpeg', trip = tripId) {
+  const start = await client.post(`/api/trips/${trip}/uploads`, {
     name,
     size: buf.length,
     mime,
@@ -162,8 +170,12 @@ describe('accounts and trips', () => {
     assert.equal(r2.status, 403);
   });
 
-  test('only owner can create trips by default', async () => {
-    assert.equal((await editor.post('/api/trips', { name: 'Nope' })).status, 403);
+  test('a trip needs its own creator\'s Drive', async () => {
+    const no = await editor.post('/api/trips', { name: 'Nope' });
+    assert.equal(no.status, 409);
+    assert.equal(no.data.error.code, 'drive_disconnected');
+    assert.equal((await owner.get('/auth/drive?returnTo=/?new=1')).headers.get('location'), '/?new=1');
+    assert.equal((await editor.get('/api/me')).data.driveConnected, false); // one person's Drive is not everyone's
     assert.equal((await owner.post('/api/trips', { name: '' })).status, 400);
     const r = await owner.post('/api/trips', { name: 'Goa 2026', startDate: '2026-11-01', endDate: '2026-11-05' });
     assert.equal(r.status, 201, JSON.stringify(r.data));
@@ -171,14 +183,18 @@ describe('accounts and trips', () => {
     assert.equal(r.data.trip.role, 'admin');
   });
 
-  test('ADM-2: owner can let anyone create trips', async () => {
-    assert.equal((await owner.patch('/api/admin/settings', { tripCreation: 'anyone' })).status, 200);
+  test('ADM-2: anyone can create trips, unless the site owner turns it off', async () => {
+    await outsider.get('/auth/drive');
     const r = await outsider.post('/api/trips', { name: 'Olly trip' });
     assert.equal(r.status, 201);
-    await owner.patch('/api/admin/settings', { tripCreation: 'owner' });
+    ids.ollyTrip = r.data.trip.id;
+    assert.equal((await owner.patch('/api/admin/settings', { tripCreation: 'owner' })).status, 200);
     assert.equal((await outsider.post('/api/trips', { name: 'Again' })).status, 403);
-    // The owner sees every trip; outsider's trip is not visible to editor.
-    assert.ok((await owner.get('/api/trips')).data.trips.length >= 2);
+    await owner.patch('/api/admin/settings', { tripCreation: 'anyone' });
+    // Private from everyone, the site owner included.
+    assert.equal((await owner.get('/api/trips')).data.trips.length, 1);
+    assert.equal((await owner.get(`/api/trips/${ids.ollyTrip}`)).status, 404);
+    assert.equal((await owner.del(`/api/trips/${ids.ollyTrip}`, { confirm: 'Olly trip' })).status, 404);
   });
 });
 
@@ -240,7 +256,7 @@ describe('invites and roles', () => {
     assert.equal((await owner.patch(`/api/trips/${tripId}/members/${ids.viewerUserId}`, { role: 'viewer' })).status, 200);
   });
 
-  test('MEM-5: last admin cannot be demoted or removed', async () => {
+  test('MEM-5: the trip owner cannot be demoted or removed', async () => {
     const r = await owner.patch(`/api/trips/${tripId}/members/${ids.ownerUserId}`, { role: 'editor' });
     assert.equal(r.status, 409);
     assert.equal((await owner.del(`/api/trips/${tripId}/members/${ids.ownerUserId}`)).status, 409);
@@ -460,6 +476,193 @@ describe('faces and people', () => {
   });
 });
 
+describe('every owner has their own Drive', () => {
+  const bob = new Client(); // owns a trip
+  const guest = new Client(); // only joins
+  let trip;
+  let mediaId;
+  before(async () => {
+    await bob.login('bob@test.dev', 'Bob');
+    await guest.login('guest@test.dev', 'Guest');
+    await bob.get('/auth/drive');
+    trip = (await bob.post('/api/trips', { name: 'Bob trip' })).data.trip.id;
+    const token = (await bob.post(`/api/trips/${trip}/invites`, { role: 'editor' })).data.token;
+    await guest.post(`/api/invites/${token}/accept`);
+  });
+
+  test('a guest\'s upload lands in the trip owner\'s storage', async () => {
+    const buf = await makeJpeg(21);
+    const up = await upload(guest, buf, 'guest.jpg', 'image/jpeg', trip);
+    mediaId = up.data.mediaId;
+    assert.equal((await waitReady(bob, mediaId)).status, 'ready');
+    const bobId = (await bob.get('/api/me')).data.user.id;
+    assert.match(q('SELECT drive_file_id f FROM media WHERE id = ?').get(mediaId).f, new RegExp(`^u${bobId}/`));
+    assert.equal(sha((await guest.get(`/api/media/${mediaId}/original`)).data), sha(buf));
+  });
+
+  test('disconnecting one Drive pauses only that owner\'s trips', async () => {
+    await bob.post('/api/drive/disconnect');
+    assert.equal((await bob.get('/api/me')).data.driveNeedsReconnect, true);
+    const buf = await makeJpeg(22);
+    const blocked = await guest.post(`/api/trips/${trip}/uploads`, { name: 'x.jpg', size: buf.length, mime: 'image/jpeg', sha256: sha(buf) });
+    assert.equal(blocked.data.error.code, 'drive_disconnected');
+    assert.equal((await guest.get(`/api/media/${mediaId}/original`)).status, 503);
+    assert.equal((await guest.get(`/api/media/${mediaId}/thumb`)).status, 200);
+    const other = await upload(owner, await makeJpeg(23), 'fine.jpg');
+    assert.equal((await waitReady(owner, other.data.mediaId)).status, 'ready');
+    await owner.del(`/api/media/${other.data.mediaId}`);
+    await bob.get('/auth/drive');
+    assert.equal((await guest.get(`/api/media/${mediaId}/original`)).status, 200);
+  });
+
+  test('helpers manage a trip but only its owner deletes it or switches faces', async () => {
+    const gid = (await guest.get('/api/me')).data.user.id;
+    await bob.patch(`/api/trips/${trip}/members/${gid}`, { role: 'admin' });
+    assert.equal((await guest.patch(`/api/trips/${trip}`, { description: 'hi' })).status, 200);
+    assert.equal((await guest.patch(`/api/trips/${trip}`, { facesOn: true })).status, 403);
+    assert.equal((await guest.del(`/api/trips/${trip}`, { confirm: 'Bob trip' })).status, 403);
+    const bobId = (await bob.get('/api/me')).data.user.id;
+    assert.equal((await guest.del(`/api/trips/${trip}/members/${bobId}`)).status, 409);
+  });
+
+  test('faces are off until the owner turns them on; off deletes them', async () => {
+    assert.equal((await bob.get(`/api/trips/${trip}`)).data.trip.facesOn, false);
+    assert.equal((await guest.post(`/api/trips/${trip}/selfie`, new Uint8Array([1]))).data.error.code, 'faces_off');
+    assert.equal((await bob.patch(`/api/trips/${trip}`, { facesOn: true })).data.trip.facesOn, true);
+    const second = await upload(bob, await makeJpeg(24), 'two.jpg', 'image/jpeg', trip);
+    await waitReady(bob, second.data.mediaId);
+    await index(mediaId, [face(0.1, 90)]);
+    await index(second.data.mediaId, [face(0.1, 90, 0.3)]);
+    await bob.post(`/api/trips/${trip}/recluster`);
+    assert.equal((await guest.get(`/api/trips/${trip}/people`)).data.people.length, 1);
+    await bob.patch(`/api/trips/${trip}`, { facesOn: false });
+    assert.equal((await guest.get(`/api/trips/${trip}/people`)).data.people.length, 0);
+    assert.equal((await guest.get(`/api/media/${mediaId}`)).data.faces.length, 0);
+  });
+
+  test('deleting an account removes its trips but leaves its Drive files', async () => {
+    const file = q('SELECT drive_file_id f FROM media WHERE id = ?').get(mediaId).f;
+    assert.equal((await bob.del('/api/me', { confirm: 'wrong@test.dev' })).status, 400);
+    assert.equal((await bob.del('/api/me', { confirm: 'bob@test.dev' })).status, 200);
+    assert.equal((await bob.get('/api/me')).status, 401);
+    assert.equal((await guest.get(`/api/trips/${trip}`)).status, 404);
+    assert.ok(existsSync(join(dataDir, 'local-drive', file)));
+    assert.equal(q("SELECT COUNT(*) n FROM users WHERE email = 'bob@test.dev'").get().n, 0);
+    assert.equal((await owner.del('/api/me', { confirm: 'owner@test.dev' })).status, 403);
+  });
+});
+
+describe('abuse protection', () => {
+  const spammer = new Client();
+  let sid;
+  before(async () => {
+    await spammer.login('spam@test.dev', 'Spammer');
+    const token = (await owner.post(`/api/trips/${tripId}/invites`, { role: 'editor' })).data.token;
+    await spammer.post(`/api/invites/${token}/accept`);
+    sid = (await spammer.get('/api/me')).data.user.id;
+  });
+  const ask = (size, n = 1) => spammer.post(`/api/trips/${tripId}/uploads`, { name: 'x.jpg', size, mime: 'image/jpeg', sha256: sha(Buffer.from('x' + n)) });
+
+  test('daily upload limit counts what is asked for, before any bytes arrive', async () => {
+    assert.equal((await ask(2 * 1024 ** 3)).data.error.code, 'daily_limit');
+    const ok = await ask(600 * 1024 ** 2, 1);
+    assert.equal(ok.status, 201, JSON.stringify(ok.data));
+    await spammer.del(`/api/uploads/${ok.data.uploadId}`); // cancelling does not win the allowance back
+    assert.equal((await ask(600 * 1024 ** 2, 2)).data.error.code, 'daily_limit');
+  });
+
+  test('daily download limit stops originals, but browsing still works; served bytes are counted', async () => {
+    const own = await upload(owner, await makeJpeg(31), 'dl.jpg');
+    const id = own.data.mediaId;
+    await waitReady(owner, id);
+    const down = () => q('SELECT COALESCE(SUM(down), 0) n FROM usage WHERE user_id = ?').get(sid).n;
+    const before = down();
+    const size = (await spammer.get(`/api/media/${id}/original`)).data.length;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(down() - before >= size, 'counted');
+    addUsage(sid, 0, 1024 ** 3);
+    assert.equal((await spammer.get(`/api/media/${id}/original`)).data.error.code, 'daily_limit');
+    assert.equal((await spammer.get(`/api/trips/${tripId}/download?all=1`)).data.error.code, 'daily_limit');
+    assert.equal((await spammer.get(`/api/media/${id}/thumb`)).status, 200);
+    assert.equal((await editor.get(`/api/media/${id}/original`)).status, 200); // others are unaffected
+    await owner.del(`/api/media/${id}`);
+  });
+
+  test('only the site owner can block, and a block ends every session at once', async () => {
+    assert.equal((await editor.get('/api/admin/users')).status, 403);
+    assert.equal((await editor.patch(`/api/admin/users/${sid}`, { blocked: true })).status, 403);
+    const row = (await owner.get('/api/admin/users')).data.users.find((u) => u.id === sid);
+    assert.ok(row.down >= 1024 ** 3);
+    assert.equal((await owner.patch(`/api/admin/users/${sid}`, { blocked: true })).status, 200);
+    assert.equal((await spammer.get('/api/me')).status, 401);
+    assert.equal((await spammer.post('/auth/dev', { email: 'spam@test.dev' })).status, 403);
+    assert.equal((await owner.patch(`/api/admin/users/${ids.ownerUserId}`, { blocked: true })).status, 400);
+    await owner.patch(`/api/admin/users/${sid}`, { blocked: false });
+    await spammer.login('spam@test.dev', 'Spammer');
+  });
+
+  test('new trips are rate limited per person', async () => {
+    await spammer.get('/auth/drive');
+    const codes = [];
+    for (let i = 0; i < 21; i++) codes.push((await spammer.post('/api/trips', { name: '' })).status);
+    assert.equal(codes.at(-1), 429);
+    assert.equal((await outsider.post('/api/trips', { name: '' })).status, 400);
+  });
+
+  test('a flood is blocked for longer than the window', () => {
+    const ok = rateLimiter(2, 1); // 1 ms window
+    const t = Date.now;
+    let now = t();
+    Date.now = () => now;
+    try {
+      assert.deepEqual([ok('a'), ok('a'), ok('a')], [true, true, false]);
+      now += 5;
+      assert.equal(ok('a'), true); // a small overshoot clears with the window
+      for (let i = 0; i < 9; i++) ok('a');
+      now += 60_000;
+      assert.equal(ok('a'), false);
+      assert.equal(ok('b'), true);
+      now += 15 * 60_000;
+      assert.equal(ok('a'), true);
+    } finally {
+      Date.now = t;
+    }
+  });
+
+  test('IPv6 callers count per /64; queues take turns between people', () => {
+    assert.equal(ipKey('2001:db8:1:2:aaaa::1'), ipKey('2001:db8:1:2:bbbb::9'));
+    assert.equal(ipKey('10.1.2.3'), '10.1.2.3');
+    const fq = fairQueue();
+    for (const [who, id] of [['a', 1], ['a', 2], ['a', 3], ['b', 4], ['c', 5]]) fq.push({ who, id });
+    assert.deepEqual([1, 2, 3, 4, 5].map(() => fq.take().id), [1, 4, 5, 2, 3]);
+    assert.equal(fq.take(), undefined);
+  });
+
+  test('sign-in never redirects to another site', () => {
+    for (const p of ['//evil.com', '/\\evil.com', '/\t/evil.com', 'https://evil.com', '/a\nb', undefined, ['/x']]) assert.equal(safeReturn(p), '/');
+    for (const p of ['/join/abc', '/?new=1', '/settings?connected=1']) assert.equal(safeReturn(p), p);
+  });
+
+  test('a page over the limit answers 429 instead of redirecting in circles', async () => {
+    config.rateLimit.ipPerMin = 1; // read when an app is created
+    const small = createApp().listen(0);
+    config.rateLimit.ipPerMin = 100_000;
+    await new Promise((r) => small.once('listening', r));
+    const page = () => fetch(`http://127.0.0.1:${small.address().port}/login`, { redirect: 'manual' }).then((r) => r.status);
+    assert.notEqual(await page(), 429);
+    assert.equal(await page(), 429);
+    small.close();
+  });
+
+  test('huge JSON bodies are refused', async () => {
+    assert.equal((await editor.post('/api/trips', { name: 'x'.repeat(300_000) })).status, 413);
+  });
+
+  test('no temporary files are left behind', () => {
+    assert.deepEqual(readdirSync(join(dataDir, 'tmp')).filter((f) => f.startsWith('up_')), []);
+  });
+});
+
 describe('deletes and admin', () => {
   test('editors delete only their own uploads; admins delete anyone', async () => {
     const own = await upload(owner, await makeJpeg(5), 'owner.jpg');
@@ -483,7 +686,7 @@ describe('deletes and admin', () => {
     assert.equal((await editor.get('/api/admin/status')).status, 403);
     const s = await owner.get('/api/admin/status');
     assert.equal(s.status, 200);
-    assert.equal(s.data.storage.connected, true);
+    assert.equal((await owner.get('/api/drive')).data.connected, true);
     const b = await owner.post('/api/admin/backup');
     assert.equal(b.data.ok, true, JSON.stringify(b.data));
   });

@@ -62,7 +62,7 @@ export const int = (v) => {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Simple fixed-window rate limiter keyed by string. */
+/** Simple fixed-window rate limiter keyed by string. Five times over the limit means a flood: blocked for 15 minutes. */
 export function rateLimiter(limit, windowMs) {
   const hits = new Map();
   setInterval(() => {
@@ -74,6 +74,7 @@ export function rateLimiter(limit, windowMs) {
     let h = hits.get(key);
     if (!h || h.reset < now) hits.set(key, (h = { n: 0, reset: now + windowMs }));
     h.n++;
+    if (h.n === limit * 5) h.reset = now + 15 * 60_000;
     return h.n <= limit;
   };
 }

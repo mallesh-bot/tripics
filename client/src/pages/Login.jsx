@@ -95,11 +95,11 @@ function About() {
         </div>
         <div>
           <h3>Finds your face</h3>
-          <p>Photos are grouped by who's in them, so you can go straight to the ones with you.</p>
+          <p>Trips can group photos by who's in them, so you can go straight to the ones with you.</p>
         </div>
         <div>
           <h3>Only your friends</h3>
-          <p>People join with an invite link. Nobody else can see the album.</p>
+          <p>People join with an invite link. The originals stay in the trip owner's own Google Drive.</p>
         </div>
       </div>
       <footer>
@@ -163,7 +163,7 @@ function DoorPage({ tall, error, returnTo, onFail }) {
             <p>Sign in to see your trips and add your photos.</p>
             {error && <p className="landing-error" role="alert">{error}</p>}
             <SignIn returnTo={returnTo} />
-            <p className="landing-fine">Invite only. We only read your name, email and profile photo.</p>
+            <p className="landing-fine">Every album is invite only. Signing in shares just your name, email and profile photo.</p>
           </main>
         </div>
       </div>
@@ -187,7 +187,7 @@ export default function Login() {
         <p>Then put everyone's photos from the trip in one private album.</p>
         {error && <p className="landing-error" role="alert">{error}</p>}
         <SignIn returnTo={returnTo} />
-        <p className="landing-fine">Invite only. We only read your name, email and profile photo.</p>
+        <p className="landing-fine">Every album is invite only. Signing in shares just your name, email and profile photo.</p>
       </Landing>
       <About />
     </>

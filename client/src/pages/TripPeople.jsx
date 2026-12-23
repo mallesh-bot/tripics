@@ -5,6 +5,7 @@ import { api, downloadZip, thumbUrl } from '../api.js';
 import Gallery from '../components/Gallery.jsx';
 import { Empty, FaceThumb, Icon, Modal, Spinner, useToast } from '../components/ui.jsx';
 import { plural } from '../lib/format.js';
+import { FaceSwitch } from './TripMembers.jsx';
 
 function usePeople(tripId) {
   return useQuery({ queryKey: ['people', tripId], queryFn: () => api.get(`/api/trips/${tripId}/people`) });
@@ -13,6 +14,14 @@ function usePeople(tripId) {
 
 export function PeopleTab({ trip, role, me }) {
   const q = usePeople(trip.id);
+  if (!trip.facesOn)
+    return trip.isOwner ? (
+      <FaceSwitch trip={trip} />
+    ) : (
+      <Empty icon="people" title="Face grouping is off">
+        <p>{trip.ownerName} can turn it on to group this trip's photos by person.</p>
+      </Empty>
+    );
   if (q.isLoading) return <Spinner />;
   const people = q.data.people;
   const mine = people.find((p) => p.isMe);

@@ -190,6 +190,38 @@ function MySettings({ trip, me }) {
   );
 }
 
+/** Owner only: face data is made only in trips where they switch it on. */
+export function FaceSwitch({ trip }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  async function toggle() {
+    if (trip.facesOn && !confirm('Turn off face grouping for this trip? Everyone\'s face data, names and "This is me" here are deleted. Photos stay.')) return;
+    setBusy(true);
+    try {
+      await api.patch(`/api/trips/${trip.id}`, { facesOn: !trip.facesOn });
+      toast(trip.facesOn ? 'Face grouping is off. Face data deleted.' : 'Face grouping is on. People appear as photos are scanned.');
+      await Promise.all(['trip', 'people'].map((k) => qc.invalidateQueries({ queryKey: [k, trip.id] })));
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card">
+      <h2>Face grouping</h2>
+      <label className="check">
+        <input type="checkbox" checked={trip.facesOn} onChange={toggle} disabled={busy || trip.archived} />
+        <span>
+          Group this trip's photos by person
+          <span className="muted small block">Let your friends know before you turn it on. Anyone can leave themselves out, and faces are never compared with other trips.</span>
+        </span>
+      </label>
+    </section>
+  );
+}
+
 export default function MembersTab({ trip, role, me, userId }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -225,10 +257,12 @@ export default function MembersTab({ trip, role, me, userId }) {
                     {m.id === userId && ' (you)'}
                   </strong>
                   <span className="muted small">
-                    {[m.email, m.isOwner && 'Owner', plural(m.uploads, 'upload'), m.status === 'pending' && 'Waiting for approval'].filter(Boolean).join(' · ')}
+                    {[m.email, plural(m.uploads, 'upload'), m.status === 'pending' && 'Waiting for approval'].filter(Boolean).join(' · ')}
                   </span>
                 </div>
-                {isAdmin && m.status === 'pending' ? (
+                {m.isOwner ? (
+                  <span className="role role-admin">owner</span>
+                ) : isAdmin && m.status === 'pending' ? (
                   <div className="row-inline">
                     <button className="btn btn-sm btn-primary" onClick={() => run(() => api.patch(`/api/trips/${trip.id}/members/${m.id}`, { approve: true }))}>
                       Approve
@@ -263,7 +297,8 @@ export default function MembersTab({ trip, role, me, userId }) {
           </ul>
         )}
       </section>
-      {me.isMember && <MySettings trip={trip} me={me} />}
+      {trip.isOwner && <FaceSwitch trip={trip} />}
+      {me.isMember && trip.facesOn && <MySettings trip={trip} me={me} />}
     </div>
   );
 }

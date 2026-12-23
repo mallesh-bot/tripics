@@ -8,7 +8,7 @@ import { align, detect, embed, isAnchor, minSide, normalise, relativeBox, sharpn
 /** Sampled frames as { data: RGB, width, height }. ffmpeg applies the video's rotation. */
 export async function* frames(file) {
   const scale = `scale='min(${C.maxSide},iw)':'min(${C.maxSide},ih)':force_original_aspect_ratio=decrease`;
-  const p = spawn('ffmpeg', ['-v', 'error', '-i', file, '-an', '-vf', `fps=${C.videoFps},${scale}`, '-f', 'image2pipe', '-c:v', 'ppm', '-pix_fmt', 'rgb24', 'pipe:1'], {
+  const p = spawn('ffmpeg', ['-protocol_whitelist', 'file,pipe', '-v', 'error', '-i', file, '-an', '-vf', `fps=${C.videoFps},${scale}`, '-f', 'image2pipe', '-c:v', 'ppm', '-pix_fmt', 'rgb24', 'pipe:1'], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let error = '';

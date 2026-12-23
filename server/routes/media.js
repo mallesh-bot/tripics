@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { open, rm } from 'node:fs/promises';
+import { open, rm, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import archiver from 'archiver';
 import express, { Router } from 'express';
@@ -8,8 +8,9 @@ import { atLeast, mediaWithAccess, requireTrip } from '../access.js';
 import { config, paths } from '../config.js';
 import { q } from '../db.js';
 import { deletePhotoFaces, getFace, getPerson, mediaIdsForPerson, photoFaceList } from '../faces.js';
+import { addUsage, atOnce, checkUsage } from '../limits.js';
 import { enqueue, playbackPath } from '../processing.js';
-import { storage, storageConnected } from '../storage/index.js';
+import { storageConnected, storageFor, tripStorage } from '../storage/index.js';
 import { bad, contentDisposition, forbidden, HttpError, int, notFound, safeName } from '../util.js';
 
 export const mediaRouter = Router();
@@ -38,8 +39,16 @@ function mediaJson(m) {
 
 // ---------- upload ----------
 
+/** Uploads pause for a moment here before they reach Drive; never let them fill the server's disk. */
+async function checkDisk(size) {
+  const s = await statfs(paths.tmp);
+  const coming = q('SELECT COALESCE(SUM(total_bytes - bytes_confirmed), 0) n FROM uploads').get().n;
+  if (s.bavail * s.bsize - coming - size < config.limits.freeDiskGb * 1024 ** 3) throw new HttpError(503, 'server_full', 'The server is short on space right now. Try again later.');
+}
+
 mediaRouter.post('/api/trips/:id/uploads', async (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id), 'editor', { write: true });
+  const storage = storageFor(trip.owner_id);
   const b = req.body || {};
   const name = safeName(b.name || 'file', 200);
   const size = Number(b.size);
@@ -74,8 +83,13 @@ mediaRouter.post('/api/trips/:id/uploads', async (req, res) => {
       });
     }
   }
-  if (!storageConnected()) throw new HttpError(503, 'drive_disconnected', 'Uploads are paused: the owner needs to reconnect Google Drive.');
+  if (!storageConnected(trip.owner_id)) throw new HttpError(503, 'drive_disconnected', 'Uploads are paused: the trip owner needs to reconnect Google Drive.');
   if (!trip.drive_folder_id) throw new HttpError(503, 'drive_disconnected', 'Trip folder missing in Drive');
+
+  checkUsage(req.user, 'up', size);
+  const unfinished = q('SELECT COUNT(*) n FROM uploads u JOIN media m ON m.id = u.media_id WHERE m.uploader_id = ?').get(req.user.id).n;
+  if (unfinished >= config.limits.openUploads) throw new HttpError(429, 'rate_limited', 'You have too many unfinished uploads. Let some finish first.');
+  await checkDisk(size);
 
   // Fallback capture time: file modified time, in the uploader's local clock.
   let takenAt = null;
@@ -101,6 +115,7 @@ mediaRouter.post('/api/trips/:id/uploads', async (req, res) => {
     q('DELETE FROM media WHERE id = ?').run(mediaId);
     throw err;
   }
+  addUsage(req.user.id, size, 0);
   const tmp = join(paths.tmp, `up_${mediaId}`);
   const expires = new Date(Date.now() + 6 * 86400_000).toISOString();
   const uploadId = Number(
@@ -120,14 +135,16 @@ function uploadForUser(user, uploadId) {
 
 mediaRouter.get('/api/uploads/:uploadId', async (req, res) => {
   const up = uploadForUser(req.user, int(req.params.uploadId));
-  const st = await storage.queryUpload(up.drive_session_uri, up.total_bytes);
+  const st = await tripStorage(up.trip_id).queryUpload(up.drive_session_uri, up.total_bytes);
   q('UPDATE uploads SET bytes_confirmed = ? WHERE id = ?').run(st.confirmed, up.id);
   res.json({ uploadId: up.id, mediaId: up.media_id, bytesConfirmed: st.confirmed, total: up.total_bytes });
 });
 
 const inFlight = new Set();
-mediaRouter.put('/api/uploads/:uploadId', express.raw({ type: () => true, limit: config.chunkBytes + 1024 * 1024 }), async (req, res) => {
+// Each chunk sits in memory (8 MB), so the total is capped as well.
+mediaRouter.put('/api/uploads/:uploadId', atOnce(6, 40), express.raw({ type: () => true, limit: config.chunkBytes + 1024 * 1024 }), async (req, res) => {
   const up = uploadForUser(req.user, int(req.params.uploadId));
+  const storage = tripStorage(up.trip_id);
   const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(req.headers['content-range'] || '');
   if (!m) throw bad('Content-Range header required');
   const [start, end, total] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -174,7 +191,7 @@ mediaRouter.put('/api/uploads/:uploadId', express.raw({ type: () => true, limit:
 
 mediaRouter.delete('/api/uploads/:uploadId', async (req, res) => {
   const up = uploadForUser(req.user, int(req.params.uploadId));
-  await storage.cancelUpload(up.drive_session_uri);
+  await tripStorage(up.trip_id).cancelUpload(up.drive_session_uri);
   await rm(up.tmp_path, { force: true });
   q("DELETE FROM media WHERE id = ? AND status = 'uploading'").run(up.media_id);
   res.json({ ok: true });
@@ -254,7 +271,7 @@ mediaRouter.get('/api/media/:id', async (req, res) => {
 });
 
 async function deleteMedia(media) {
-  if (media.drive_file_id) await storage.trash(media.drive_file_id);
+  if (media.drive_file_id) await tripStorage(media.trip_id).trash(media.drive_file_id);
   await deletePhotoFaces(media.trip_id, media.id);
   q('DELETE FROM media WHERE id = ?').run(media.id);
   q('UPDATE trips SET cover_media_id = NULL WHERE cover_media_id = ?').run(media.id);
@@ -308,7 +325,8 @@ mediaRouter.get('/api/faces/:id/thumb', async (req, res) => {
 });
 
 // Instant playback from the small local copy; until it exists, the original.
-mediaRouter.get('/api/media/:id/play', (req, res) => {
+mediaRouter.get('/api/media/:id/play', atOnce(12), (req, res) => {
+  checkUsage(req.user, 'down');
   const { media } = mediaWithAccess(req.user, int(req.params.id));
   if (media.kind !== 'video') throw notFound('Not a video');
   const p = playbackPath(media);
@@ -318,12 +336,13 @@ mediaRouter.get('/api/media/:id/play', (req, res) => {
 });
 
 // Original bytes from Drive, with Range passthrough (DL-1, DL-4).
-mediaRouter.get('/api/media/:id/original', async (req, res) => {
-  const { media } = mediaWithAccess(req.user, int(req.params.id));
+mediaRouter.get('/api/media/:id/original', atOnce(12), async (req, res) => {
+  checkUsage(req.user, 'down');
+  const { media, trip } = mediaWithAccess(req.user, int(req.params.id));
   if (!media.drive_file_id || media.status === 'uploading') throw notFound('Not uploaded yet');
-  if (!storageConnected()) throw new HttpError(503, 'drive_disconnected', 'Originals are temporarily unavailable');
+  if (!storageConnected(trip.owner_id)) throw new HttpError(503, 'drive_disconnected', 'Originals are unavailable until the trip owner reconnects Google Drive');
   const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
-  const dl = await storage.download(media.drive_file_id, range);
+  const dl = await storageFor(trip.owner_id).download(media.drive_file_id, range);
   if (dl.status === 416) {
     res.status(416).set('Content-Range', dl.contentRange || `bytes */${media.size}`).end();
     return;
@@ -346,7 +365,7 @@ mediaRouter.get('/api/media/:id/original', async (req, res) => {
 async function zipHandler(req, res) {
   const { trip } = requireTrip(req.user, int(req.params.id));
   const p = { ...req.query, ...(req.body || {}) };
-  if (!storageConnected()) throw new HttpError(503, 'drive_disconnected', 'Originals are temporarily unavailable');
+  if (!storageConnected(trip.owner_id)) throw new HttpError(503, 'drive_disconnected', 'Originals are unavailable until the trip owner reconnects Google Drive');
   let rows;
   let label;
   const base = "SELECT * FROM media WHERE trip_id = ? AND status = 'ready' AND drive_file_id IS NOT NULL";
@@ -372,6 +391,7 @@ async function zipHandler(req, res) {
   if (!rows.length) throw notFound('Nothing to download');
 
   const total = rows.reduce((s, r) => s + r.size, 0);
+  checkUsage(req.user, 'down', total);
   const zipName = `${safeName(trip.name)} - ${safeName(label)}.zip`;
   res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': contentDisposition('attachment', zipName), 'Cache-Control': 'no-store' });
 
@@ -394,7 +414,7 @@ async function zipHandler(req, res) {
     for (let n = 2; used.has(name.toLowerCase()); n++) name = `${r.sort_at.slice(0, 10)}/${r.original_name.replace(/(\.[^.]*)?$/, ` (${n})$1`)}`;
     used.add(name.toLowerCase());
     try {
-      const dl = await storage.download(r.drive_file_id);
+      const dl = await storageFor(trip.owner_id).download(r.drive_file_id);
       await new Promise((resolve, reject) => {
         dl.stream.on('error', reject);
         zip.append(dl.stream, { name, date: new Date(r.sort_at + 'Z') });
@@ -406,5 +426,6 @@ async function zipHandler(req, res) {
   }
   if (!aborted) await zip.finalize();
 }
-mediaRouter.get('/api/trips/:id/download', zipHandler);
-mediaRouter.post('/api/trips/:id/download', express.urlencoded({ extended: false, limit: '1mb' }), zipHandler);
+const zips = atOnce(2, 10);
+mediaRouter.get('/api/trips/:id/download', zips, zipHandler);
+mediaRouter.post('/api/trips/:id/download', zips, express.urlencoded({ extended: false, limit: '1mb' }), zipHandler);

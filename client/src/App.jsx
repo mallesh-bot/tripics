@@ -29,12 +29,12 @@ function Shell({ me, children }) {
           </Link>
         </nav>
       </header>
-      {me.user.isOwner && (me.driveNeedsReconnect || !me.driveConnected) && (
+      {me.driveNeedsReconnect && (
         <div className="banner banner-danger">
           <Icon name="alert" />
-          <span>{me.driveNeedsReconnect ? 'Google Drive disconnected. Uploads are paused.' : 'Connect Google Drive to start creating trips.'}</span>
+          <span>Your Google Drive is disconnected. Uploads to your trips are paused.</span>
           <Link to="/settings" className="btn btn-sm btn-light">
-            {me.driveNeedsReconnect ? 'Reconnect Drive' : 'Connect Drive'}
+            Reconnect Drive
           </Link>
         </div>
       )}

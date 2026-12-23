@@ -1,4 +1,4 @@
-// Google Drive storage using the Owner's drive.file refresh token. All bytes are proxied
+// Google Drive storage, one account per trip owner, using their drive.file refresh token. All bytes are proxied
 // through the server; Drive files are never shared publicly.
 import { Readable } from 'node:stream';
 import { OAuth2Client } from 'google-auth-library';
@@ -10,35 +10,30 @@ const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
 
-let client = null;
-let clientToken = null;
+const clients = new Map(); // user id -> { client, token }
 
-function creds() {
-  return q('SELECT * FROM owner_credentials WHERE id = 1').get();
-}
-
-function getClient() {
-  const c = creds();
+function getClient(userId) {
+  const c = q('SELECT * FROM drives WHERE user_id = ?').get(userId ?? 0);
   if (!c?.refresh_token_enc || c.needs_reconnect) throw driveDown();
-  if (!client || clientToken !== c.refresh_token_enc) {
-    client = new OAuth2Client(config.google.clientId, config.google.clientSecret);
-    client.setCredentials({ refresh_token: decrypt(c.refresh_token_enc) });
-    clientToken = c.refresh_token_enc;
-  }
+  const cached = clients.get(userId);
+  if (cached?.token === c.refresh_token_enc) return cached.client;
+  const client = new OAuth2Client(config.google.clientId, config.google.clientSecret);
+  client.setCredentials({ refresh_token: decrypt(c.refresh_token_enc) });
+  clients.set(userId, { client, token: c.refresh_token_enc });
   return client;
 }
 
 const driveDown = () =>
-  new HttpError(503, 'drive_disconnected', 'Google Drive is not connected. The owner needs to reconnect it.');
+  new HttpError(503, 'drive_disconnected', "The trip owner's Google Drive is not connected. They need to reconnect it.");
 
-async function token() {
+async function token(userId) {
   try {
-    const { token: t } = await getClient().getAccessToken();
+    const { token: t } = await getClient(userId).getAccessToken();
     return t;
   } catch (err) {
     const msg = String(err?.response?.data?.error || err?.message || err);
     if (/invalid_grant|unauthorized_client|invalid_client/i.test(msg)) {
-      q('UPDATE owner_credentials SET needs_reconnect = 1 WHERE id = 1').run();
+      q('UPDATE drives SET needs_reconnect = 1 WHERE user_id = ?').run(userId);
       throw driveDown();
     }
     if (err instanceof HttpError) throw err;
@@ -47,9 +42,9 @@ async function token() {
 }
 
 /** fetch with auth + exponential backoff on 429 / 403 rateLimit / 5xx (up to 6 retries). */
-async function gfetch(url, opts = {}, { retries = 6, okStatuses = [] } = {}) {
+async function gfetch(userId, url, opts = {}, { retries = 6, okStatuses = [] } = {}) {
   for (let attempt = 0; ; attempt++) {
-    const headers = { ...(opts.headers || {}), Authorization: `Bearer ${await token()}` };
+    const headers = { ...(opts.headers || {}), Authorization: `Bearer ${await token(userId)}` };
     let res;
     try {
       res = await fetch(url, { ...opts, headers, redirect: 'manual' });
@@ -64,12 +59,12 @@ async function gfetch(url, opts = {}, { retries = 6, okStatuses = [] } = {}) {
     if (res.status === 403) {
       body = await res.text();
       retry = /rateLimitExceeded|userRateLimitExceeded/.test(body);
-      if (/storageQuotaExceeded/.test(body)) throw new HttpError(507, 'drive_full', 'Owner Drive storage is full');
+      if (/storageQuotaExceeded/.test(body)) throw new HttpError(507, 'drive_full', "The trip owner's Google Drive is full");
       if (/uploadLimitExceeded|dailyLimitExceeded/i.test(body))
         throw new HttpError(429, 'drive_daily_limit', 'Google Drive daily upload limit (750 GB) reached. Try again tomorrow.');
     }
     if (res.status === 401) {
-      client = null; // force refresh
+      clients.delete(userId); // force refresh
       retry = attempt < 1;
     }
     if (!retry || attempt >= retries) {
@@ -83,16 +78,9 @@ async function gfetch(url, opts = {}, { retries = 6, okStatuses = [] } = {}) {
 }
 const backoff = (a) => Math.min(32000, 500 * 2 ** a) + Math.random() * 300;
 
-export const drive = {
-  kind: 'drive',
-
-  isConnected() {
-    const c = creds();
-    return Boolean(c?.refresh_token_enc && !c.needs_reconnect);
-  },
-
+export const drive = (userId) => ({
   async createFolder(name, parentId) {
-    const res = await gfetch(`${API}/files?fields=id`, {
+    const res = await gfetch(userId, `${API}/files?fields=id`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, mimeType: FOLDER, parents: parentId ? [parentId] : undefined }),
@@ -101,7 +89,7 @@ export const drive = {
   },
 
   async renameFolder(id, name) {
-    await gfetch(`${API}/files/${id}`, {
+    await gfetch(userId, `${API}/files/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
@@ -109,7 +97,7 @@ export const drive = {
   },
 
   async startUpload({ name, mime, size, parentId }) {
-    const res = await gfetch(`${UPLOAD}/files?uploadType=resumable&fields=id,size,md5Checksum`, {
+    const res = await gfetch(userId, `${UPLOAD}/files?uploadType=resumable&fields=id,size,md5Checksum`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json; charset=UTF-8',
@@ -127,6 +115,7 @@ export const drive = {
   async putChunk(sessionUri, buf, start, total) {
     const end = start + buf.length - 1;
     const res = await gfetch(
+      userId,
       sessionUri,
       { method: 'PUT', headers: { 'Content-Range': `bytes ${start}-${end}/${total}`, 'Content-Length': String(buf.length) }, body: buf },
       { okStatuses: [308] },
@@ -137,6 +126,7 @@ export const drive = {
   /** Ask Drive how many bytes it has for this session. */
   async queryUpload(sessionUri, total) {
     const res = await gfetch(
+      userId,
       sessionUri,
       { method: 'PUT', headers: { 'Content-Range': `bytes */${total}`, 'Content-Length': '0' } },
       { okStatuses: [308] },
@@ -151,14 +141,14 @@ export const drive = {
   },
 
   async meta(fileId) {
-    const res = await gfetch(`${API}/files/${fileId}?fields=id,size,md5Checksum,trashed`);
+    const res = await gfetch(userId, `${API}/files/${fileId}?fields=id,size,md5Checksum,trashed`);
     const j = await res.json();
     return { size: Number(j.size), md5: j.md5Checksum, trashed: j.trashed };
   },
 
   /** Stream a file. range is the raw Range header or undefined. */
   async download(fileId, range) {
-    const res = await gfetch(`${API}/files/${fileId}?alt=media`, { headers: range ? { Range: range } : {} }, {
+    const res = await gfetch(userId, `${API}/files/${fileId}?alt=media`, { headers: range ? { Range: range } : {} }, {
       okStatuses: [206, 416],
     });
     return {
@@ -170,7 +160,7 @@ export const drive = {
   },
 
   async trash(fileId) {
-    await gfetch(`${API}/files/${fileId}`, {
+    await gfetch(userId, `${API}/files/${fileId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ trashed: true }),
@@ -187,7 +177,7 @@ export const drive = {
       buffer,
       Buffer.from(`\r\n--${boundary}--`),
     ]);
-    const res = await gfetch(`${UPLOAD}/files?uploadType=multipart&fields=id`, {
+    const res = await gfetch(userId, `${UPLOAD}/files?uploadType=multipart&fields=id`, {
       method: 'POST',
       headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body,
@@ -197,16 +187,16 @@ export const drive = {
 
   async list(parentId) {
     const query = encodeURIComponent(`'${parentId}' in parents and trashed = false`);
-    const res = await gfetch(`${API}/files?q=${query}&fields=files(id,name,size,createdTime)&orderBy=name&pageSize=1000`);
+    const res = await gfetch(userId, `${API}/files?q=${query}&fields=files(id,name,size,createdTime)&orderBy=name&pageSize=1000`);
     return (await res.json()).files.map((f) => ({ id: f.id, name: f.name, size: Number(f.size || 0) }));
   },
 
   async deleteFile(fileId) {
-    await gfetch(`${API}/files/${fileId}`, { method: 'DELETE' }, { okStatuses: [204] });
+    await gfetch(userId, `${API}/files/${fileId}`, { method: 'DELETE' }, { okStatuses: [204] });
   },
 
   async usage() {
-    const res = await gfetch(`${API}/about?fields=storageQuota,user(emailAddress)`);
+    const res = await gfetch(userId, `${API}/about?fields=storageQuota,user(emailAddress)`);
     const j = await res.json();
     return {
       used: Number(j.storageQuota.usage),
@@ -214,7 +204,7 @@ export const drive = {
       account: j.user?.emailAddress,
     };
   },
-};
+});
 
 async function parseSession(res) {
   if (res.status === 308) {

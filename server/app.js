@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { ipKey, countDownloads } from './limits.js';
+import { accountRouter } from './routes/account.js';
 import { authRouter, requireUser, sessionMiddleware } from './auth.js';
 import { config } from './config.js';
 import { q } from './db.js';
@@ -9,7 +11,7 @@ import { adminRouter } from './routes/admin.js';
 import { mediaRouter } from './routes/media.js';
 import { peopleRouter } from './routes/people.js';
 import { canCreateTrips, tripsRouter } from './routes/trips.js';
-import { storage, storageConnected } from './storage/index.js';
+import { storageConnected, storageKind } from './storage/index.js';
 import { HttpError, rateLimiter } from './util.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,8 +51,20 @@ export function createApp() {
     res.json({ ok: true });
   });
 
-  app.use(express.json({ limit: '2mb' }));
+  // Limits come before any body is read (NFR-S6): per address for everything, then per user (or address) for the API.
+  const ipLimit = rateLimiter(config.rateLimit.ipPerMin, 60_000);
+  app.use((req, res, next) => {
+    if (!ipLimit(ipKey(req.ip))) throw new HttpError(429, 'rate_limited', 'Too many requests, slow down a little');
+    next();
+  });
   app.use(sessionMiddleware);
+  const apiLimit = rateLimiter(config.rateLimit.apiPerMin, 60_000);
+  app.use('/api', (req, res, next) => {
+    if (!apiLimit(req.user ? `u${req.user.id}` : `ip${ipKey(req.ip)}`)) throw new HttpError(429, 'rate_limited', 'Too many requests, slow down a little');
+    next();
+  });
+  app.use(countDownloads);
+  app.use(express.json({ limit: '256kb' }));
 
   // CSRF (NFR-S5): state-changing requests must come from our own origin and, for the
   // JSON API, carry a custom header that cross-site forms cannot set.
@@ -71,23 +85,16 @@ export function createApp() {
     next();
   });
 
-  // Rate limit API (NFR-S6): per user, else per IP.
-  const apiLimit = rateLimiter(config.rateLimit.apiPerMin, 60_000);
-  app.use('/api', (req, res, next) => {
-    if (!apiLimit(req.user ? `u${req.user.id}` : `ip${req.ip}`)) throw new HttpError(429, 'rate_limited', 'Too many requests, slow down a little');
-    next();
-  });
-
   app.use(authRouter);
 
   app.get('/api/me', requireUser, (req, res) => {
-    const c = q('SELECT needs_reconnect FROM owner_credentials WHERE id = 1').get();
+    const driveConnected = storageConnected(req.user.id);
     res.json({
       user: { id: req.user.id, name: req.user.name, email: req.user.email, avatarUrl: req.user.avatar_url, isOwner: Boolean(req.user.is_owner) },
       canCreateTrips: canCreateTrips(req.user),
-      driveConnected: storageConnected(),
-      driveNeedsReconnect: Boolean(c?.needs_reconnect),
-      storageKind: storage.kind,
+      driveConnected,
+      driveNeedsReconnect: !driveConnected && Boolean(q('SELECT 1 FROM trips WHERE owner_id = ?').get(req.user.id)),
+      storageKind,
       devMode: config.devMode,
       maxFileBytes: config.maxFileBytes,
       chunkBytes: config.chunkBytes,
@@ -99,6 +106,7 @@ export function createApp() {
   app.use(tripsRouter);
   app.use(mediaRouter);
   app.use(peopleRouter);
+  app.use(accountRouter);
   app.use(adminRouter);
 
   app.use('/api', (req, res) => res.status(404).json({ error: { code: 'not_found', message: 'No such endpoint' } }));
@@ -135,6 +143,7 @@ export function createApp() {
     if (req.path.startsWith('/api') || req.method !== 'GET') {
       return res.status(status).json({ error: { code: err.code || 'server_error', message, ...(err.extra || {}) } });
     }
+    if (status === 429) return res.status(429).type('text').send(message); // /login is limited too: a redirect would loop
     res.redirect('/login?error=' + encodeURIComponent(message));
   });
 

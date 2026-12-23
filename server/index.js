@@ -8,7 +8,8 @@ import { closeFaceDb } from './faceDb.js';
 import { clusterAll, recoverFaces } from './faceJobs.js';
 import { restoreFaces } from './backup.js';
 import { recoverOnStart } from './processing.js';
-import { storage } from './storage/index.js';
+import { cancelUploads } from './routes/trips.js';
+import { storageKind } from './storage/index.js';
 
 const app = createApp();
 
@@ -16,12 +17,8 @@ const app = createApp();
 async function housekeeping() {
   try {
     q('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-    const now = new Date().toISOString();
-    for (const u of q('SELECT * FROM uploads WHERE expires_at < ?').all(now)) {
-      await storage.cancelUpload(u.drive_session_uri).catch(() => {});
-      await rm(u.tmp_path, { force: true });
-      q("DELETE FROM media WHERE id = ? AND status = 'uploading'").run(u.media_id);
-    }
+    q("DELETE FROM usage WHERE day < date('now', '-30 days')").run();
+    await cancelUploads('u.expires_at < ?', new Date().toISOString());
     const live = new Set(q('SELECT tmp_path FROM uploads').all().map((r) => r.tmp_path));
     for (const f of await readdir(paths.tmp)) {
       const p = join(paths.tmp, f);
@@ -37,10 +34,10 @@ async function housekeeping() {
 
 const server = app.listen(config.port, () => {
   console.log(`Tripics listening on ${config.publicUrl} (port ${config.port})`);
-  console.log(`  storage: ${storage.kind}${config.devMode ? '  |  DEV MODE: email sign-in, do not expose publicly' : ''}`);
+  console.log(`  storage: ${storageKind}${config.devMode ? '  |  DEV MODE: email sign-in, do not expose publicly' : ''}`);
   console.log(`  owner:   ${config.ownerEmail}`);
 });
-server.requestTimeout = 0; // long uploads/downloads
+server.requestTimeout = 6 * 60_000; // time to receive one request (an 8 MB chunk at most), so slow senders can't hold connections; downloads aren't limited
 server.headersTimeout = 65_000;
 server.keepAliveTimeout = 61_000;
 

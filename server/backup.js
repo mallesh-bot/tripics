@@ -1,4 +1,4 @@
-// Nightly SQLite backup to Tripics/_backups/ in Drive at 03:00 IST, keeping the latest 14.
+// Nightly SQLite backup to Tripics/_backups/ in the site owner's Drive at 03:00 IST, keeping the latest 14.
 import { existsSync } from 'node:fs';
 import { readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -6,17 +6,19 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { config, paths } from './config.js';
 import { db, q } from './db.js';
 import { exportFaces, importFaces } from './faces.js';
-import { ensureRoot, storage, storageConnected } from './storage/index.js';
+import { ensureBackups, storageConnected, storageFor } from './storage/index.js';
 
 export async function runBackup() {
   const d = new Date(Date.now() + 5.5 * 3600_000); // IST date for the name
   const name = `tripics-${d.toISOString().slice(0, 10).replace(/-/g, '')}.db`;
   const tmp = join(paths.tmp, `backup-${Date.now()}.db`);
   try {
-    if (!storageConnected()) throw new Error('Drive not connected');
+    const admin = q('SELECT id FROM users WHERE is_owner = 1 AND email = ?').get(config.ownerEmail)?.id;
+    if (!admin || !storageConnected(admin)) throw new Error("The site owner's Drive is not connected");
+    const storage = storageFor(admin);
     db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`); // consistent online snapshot
     const buffer = await readFile(tmp);
-    const { backupsId } = await ensureRoot();
+    const backupsId = await ensureBackups(admin);
     const existing = await storage.list(backupsId);
     for (const f of existing.filter((f) => f.name === name)) await storage.deleteFile(f.id); // re-run same day
     await storage.uploadSmall({ name, mime: 'application/x-sqlite3', parentId: backupsId, buffer });

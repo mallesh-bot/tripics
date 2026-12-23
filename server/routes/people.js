@@ -3,6 +3,7 @@ import { faceWithAccess, personWithAccess, requireTrip } from '../access.js';
 import { q } from '../db.js';
 import { clusterTrips } from '../faceJobs.js';
 import * as faces from '../faces.js';
+import { atOnce, perUser } from '../limits.js';
 import { bad, HttpError, int, notFound } from '../util.js';
 import { modelsAvailable, selfieEmbedding } from '../vision/pipeline.js';
 
@@ -89,8 +90,9 @@ peopleRouter.patch('/api/faces/:id', async (req, res) => {
 });
 
 // "Find photos of me": the selfie is embedded and thrown away; Postgres does the matching.
-peopleRouter.post('/api/trips/:id/selfie', express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
+peopleRouter.post('/api/trips/:id/selfie', perUser(10, 60_000), atOnce(1, 3), express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id));
+  if (!trip.faces_on) throw new HttpError(409, 'faces_off', 'Face grouping is off for this trip');
   if (!modelsAvailable()) throw new HttpError(503, 'faces_unavailable', 'Face search is not set up on this server');
   if (!Buffer.isBuffer(req.body) || !req.body.length) throw bad('Choose a photo of yourself');
   let embedding;
@@ -144,7 +146,7 @@ peopleRouter.patch('/api/trips/:id/me', async (req, res) => {
 });
 
 // Cluster the faces that don't belong to anyone yet. Existing people are never re-split.
-peopleRouter.post('/api/trips/:id/recluster', async (req, res) => {
+peopleRouter.post('/api/trips/:id/recluster', perUser(5, 60_000), atOnce(1, 2), async (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id), 'admin', { write: true });
   await clusterTrips([trip.id]);
   const people = await peopleList(trip.id, req.user.id);

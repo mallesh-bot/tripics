@@ -12,7 +12,7 @@ export function PrivacyNote() {
       <strong>How Tripics handles your photos</strong>
       <ul>
         <li>Everything you upload is stored in original quality in the trip owner's Google Drive, not yours.</li>
-        <li>Faces are grouped into people inside this trip only, never compared with other trips. You can opt out any time from Members.</li>
+        <li>If the trip owner turns on face grouping, faces are grouped inside this trip only, never compared with other trips. You can opt out any time from Members.</li>
         <li>Signing in shares only your name, email and profile photo. Tripics can't see your Drive or Gmail.</li>
       </ul>
     </div>
@@ -34,7 +34,7 @@ export default function Join({ signedOut }) {
         <p>Sign in to see the trip and join it.</p>
         <SignIn returnTo={`/join/${token2}`} />
         <p className="landing-fine">
-          Your uploads are kept in the trip owner's Google Drive, and faces are grouped inside this trip only. <Link to="/privacy">How it works</Link>
+          Your uploads are kept in the trip owner's Google Drive. <Link to="/privacy">How it works</Link>
         </p>
       </Landing>
     );

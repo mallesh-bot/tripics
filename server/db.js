@@ -166,6 +166,40 @@ const migrations = [
   ALTER TABLE media ADD COLUMN faces_scanned INTEGER NOT NULL DEFAULT 0;
   `,
   `ALTER TABLE trips ADD COLUMN opens INTEGER NOT NULL DEFAULT 0`, // album-opening animations take turns
+  // Everyone can connect a Drive and own trips. Trips made before this all live in the site owner's Drive.
+  `
+  CREATE TABLE drives (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    refresh_token_enc TEXT,
+    root_folder_id TEXT,
+    backups_folder_id TEXT,
+    connected_at TEXT,
+    needs_reconnect INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO drives
+    SELECT u.id, c.refresh_token_enc, c.drive_root_folder_id, c.backups_folder_id, c.connected_at, c.needs_reconnect
+    FROM owner_credentials c, (SELECT id FROM users WHERE is_owner = 1 ORDER BY id LIMIT 1) u;
+  DROP TABLE owner_credentials;
+
+  ALTER TABLE trips ADD COLUMN owner_id INTEGER REFERENCES users(id);
+  UPDATE trips SET owner_id = COALESCE((SELECT id FROM users WHERE is_owner = 1 ORDER BY id LIMIT 1), created_by);
+  INSERT INTO members (trip_id, user_id, role) SELECT id, owner_id, 'admin' FROM trips WHERE true
+    ON CONFLICT DO UPDATE SET role = 'admin', status = 'active';
+  CREATE INDEX trips_owner ON trips(owner_id);
+
+  ALTER TABLE trips ADD COLUMN faces_on INTEGER NOT NULL DEFAULT 0;
+  UPDATE trips SET faces_on = 1;
+  DELETE FROM settings WHERE key = 'tripCreation';
+
+  ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE usage (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    up INTEGER NOT NULL DEFAULT 0,
+    down INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+  );
+  `,
 ];
 
 let depth = 0;

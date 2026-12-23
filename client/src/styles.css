@@ -113,7 +113,10 @@ textarea.input { resize: vertical; }
 .check { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
 .check input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--accent); }
 .stack { display: grid; gap: 12px; }
+.stack { grid-template-columns: minmax(0, 1fr); }
+.stack > *, .row2 > *, .row3 > * { min-width: 0; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 480px) { .row2 { grid-template-columns: minmax(0, 1fr); } }
 .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }
 @media (max-width: 560px) { .row3 { grid-template-columns: 1fr 1fr; } .row3 > :first-child { grid-column: span 2; } }
 .row-inline { display: flex; align-items: center; gap: 8px; }
@@ -137,6 +140,7 @@ textarea.input { resize: vertical; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 3px 10px; border-radius: 999px; background: rgb(255 255 255 / 0.12); color: inherit; font-size: 0.85rem; }
 .plain-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; font-size: 0.9rem; }
+.ticks { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
 .table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 0.9rem; }
 .table th, .table td { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--line); }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; }

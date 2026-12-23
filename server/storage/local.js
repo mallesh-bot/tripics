@@ -8,7 +8,9 @@ import { paths } from '../config.js';
 import { HttpError } from '../util.js';
 
 const root = paths.localDrive;
-const abs = (id) => {
+// Like Drive, one user's connection can't reach another user's files.
+const abs = (userId, id) => {
+  if (/^u\d+\//.test(id) && !id.startsWith(`u${userId}/`)) throw new HttpError(404, 'drive_not_found', 'File not found');
   const p = normalize(join(root, id));
   if (!p.startsWith(root)) throw new HttpError(400, 'bad_request', 'Bad id');
   return p;
@@ -21,13 +23,10 @@ async function md5File(p) {
   return h.digest('hex');
 }
 
-export const local = {
-  kind: 'local',
-  isConnected: () => true,
-
+export const local = (userId) => ({
   async createFolder(name, parentId) {
-    const id = parentId ? `${parentId}/${name}` : name;
-    await mkdir(abs(id), { recursive: true });
+    const id = parentId ? `${parentId}/${name}` : `u${userId}/${name}`;
+    await mkdir(abs(userId, id), { recursive: true });
     return id;
   },
 
@@ -55,10 +54,10 @@ export const local = {
     if (confirmed < total) return { confirmed, done: false };
     const info = JSON.parse(await readFile(join(sessions, sid + '.json'), 'utf8'));
     const id = `${info.parentId}/${info.name}`;
-    await mkdir(abs(info.parentId), { recursive: true });
-    await rename(part, abs(id));
+    await mkdir(abs(userId, info.parentId), { recursive: true });
+    await rename(part, abs(userId, id));
     await rm(join(sessions, sid + '.json'), { force: true });
-    return { confirmed, done: true, file: { id, size: confirmed, md5: await md5File(abs(id)) } };
+    return { confirmed, done: true, file: { id, size: confirmed, md5: await md5File(abs(userId, id)) } };
   },
 
   async queryUpload(sessionUri) {
@@ -73,13 +72,13 @@ export const local = {
   },
 
   async meta(fileId) {
-    const p = abs(fileId);
+    const p = abs(userId, fileId);
     if (!existsSync(p)) throw new HttpError(404, 'drive_not_found', 'File not found');
     return { size: (await stat(p)).size, md5: await md5File(p) };
   },
 
   async download(fileId, range) {
-    const p = abs(fileId);
+    const p = abs(userId, fileId);
     if (!existsSync(p)) throw new HttpError(404, 'drive_not_found', 'File not found');
     const size = (await stat(p)).size;
     const m = range && /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -99,7 +98,7 @@ export const local = {
   },
 
   async trash(fileId) {
-    const p = abs(fileId);
+    const p = abs(userId, fileId);
     if (!existsSync(p)) return;
     const trash = join(root, '.trash');
     await mkdir(trash, { recursive: true });
@@ -107,14 +106,14 @@ export const local = {
   },
 
   async uploadSmall({ name, parentId, buffer }) {
-    await mkdir(abs(parentId), { recursive: true });
+    await mkdir(abs(userId, parentId), { recursive: true });
     const id = `${parentId}/${name}`;
-    await writeFile(abs(id), buffer);
+    await writeFile(abs(userId, id), buffer);
     return id;
   },
 
   async list(parentId) {
-    const dir = abs(parentId);
+    const dir = abs(userId, parentId);
     if (!existsSync(dir)) return [];
     const out = [];
     for (const name of (await readdir(dir)).sort()) {
@@ -125,11 +124,11 @@ export const local = {
   },
 
   async deleteFile(fileId) {
-    await rm(abs(fileId), { force: true });
+    await rm(abs(userId, fileId), { force: true });
   },
 
   async usage() {
     const s = await statfs(root);
     return { used: (s.blocks - s.bfree) * s.bsize, limit: s.blocks * s.bsize, account: 'local disk (dev mode)' };
   },
-};
+});

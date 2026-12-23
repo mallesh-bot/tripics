@@ -3,9 +3,11 @@ import { join } from 'node:path';
 import { Router } from 'express';
 import { requireTrip } from '../access.js';
 import { requireUser } from '../auth.js';
+import { setTripFaces } from '../faceJobs.js';
+import { perUser } from '../limits.js';
 import { config, paths } from '../config.js';
 import { getSetting, q, tx } from '../db.js';
-import { ensureRoot, storage, storageConnected } from '../storage/index.js';
+import { ensureRoot, storageConnected, storageFor, tripStorage } from '../storage/index.js';
 import { bad, forbidden, HttpError, int, notFound, randomToken, safeName, sha256 } from '../util.js';
 import { deleteTripFaces, listPeople, mediaIdsForPerson } from '../faces.js';
 
@@ -15,10 +17,10 @@ tripsRouter.use('/api', requireUser);
 const isDate = (s) => s == null || s === '' || /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 export function canCreateTrips(user) {
-  return Boolean(user?.is_owner || getSetting('tripCreation', 'owner') === 'anyone');
+  return Boolean(user?.is_owner || getSetting('tripCreation', 'anyone') === 'anyone');
 }
 
-function tripSummary(t, role) {
+function tripSummary(t, role, userId) {
   const stats = q("SELECT COUNT(*) n, COALESCE(SUM(size),0) bytes FROM media WHERE trip_id = ? AND status IN ('ready','processing')").get(t.id);
   const cover =
     t.cover_media_id ||
@@ -38,6 +40,10 @@ function tripSummary(t, role) {
     totalBytes: stats.bytes,
     memberCount: members,
     role,
+    isOwner: t.owner_id === userId,
+    ownerName: q('SELECT name FROM users WHERE id = ?').get(t.owner_id).name,
+    ownerDriveConnected: storageConnected(t.owner_id),
+    facesOn: Boolean(t.faces_on),
     createdAt: t.created_at,
   };
 }
@@ -45,35 +51,33 @@ function tripSummary(t, role) {
 // ---------- trips ----------
 
 tripsRouter.get('/api/trips', (req, res) => {
-  const rows = req.user.is_owner
-    ? q("SELECT t.*, 'admin' role FROM trips t ORDER BY COALESCE(t.start_date, t.created_at) DESC").all()
-    : q(
-        "SELECT t.*, m.role FROM trips t JOIN members m ON m.trip_id = t.id AND m.user_id = ? AND m.status = 'active' ORDER BY COALESCE(t.start_date, t.created_at) DESC",
-      ).all(req.user.id);
-  const pending = req.user.is_owner
-    ? []
-    : q("SELECT t.id, t.name FROM trips t JOIN members m ON m.trip_id = t.id AND m.user_id = ? AND m.status = 'pending'").all(req.user.id);
-  res.json({ trips: rows.map((t) => tripSummary(t, t.role)), pending });
+  const rows = q(
+    "SELECT t.*, m.role FROM trips t JOIN members m ON m.trip_id = t.id AND m.user_id = ? AND m.status = 'active' ORDER BY COALESCE(t.start_date, t.created_at) DESC",
+  ).all(req.user.id);
+  const pending = q("SELECT t.id, t.name FROM trips t JOIN members m ON m.trip_id = t.id AND m.user_id = ? AND m.status = 'pending'").all(req.user.id);
+  res.json({ trips: rows.map((t) => tripSummary(t, t.role, req.user.id)), pending });
 });
 
-tripsRouter.post('/api/trips', async (req, res) => {
-  if (!canCreateTrips(req.user)) throw forbidden('Only the owner can create trips');
+tripsRouter.post('/api/trips', perUser(20, 3600_000, 'Too many new trips. Try again in an hour.'), async (req, res) => {
+  if (!canCreateTrips(req.user)) throw forbidden('New trips are turned off right now');
   const name = String(req.body?.name || '').trim();
   const { startDate = null, endDate = null } = req.body || {};
   const description = String(req.body?.description || '').trim().slice(0, 2000);
   if (name.length < 1 || name.length > 80) throw bad('Trip name must be 1 to 80 characters');
   if (!isDate(startDate) || !isDate(endDate)) throw bad('Dates must be YYYY-MM-DD');
   if (startDate && endDate && endDate < startDate) throw bad('End date is before start date');
-  if (!storageConnected()) throw new HttpError(503, 'drive_disconnected', 'Google Drive is not connected yet. The owner must connect it in Settings.');
+  if (!storageConnected(req.user.id)) throw new HttpError(409, 'drive_disconnected', 'Connect your Google Drive first. Your trips are stored there.');
+  if (q('SELECT COUNT(*) n FROM trips WHERE owner_id = ?').get(req.user.id).n >= config.limits.trips) throw new HttpError(409, 'too_many_trips', `You can own up to ${config.limits.trips} trips`);
 
-  const { rootId } = await ensureRoot();
+  const rootId = await ensureRoot(req.user.id);
   const id = tx(() => {
     const id = Number(
-      q('INSERT INTO trips (name, description, start_date, end_date, created_by) VALUES (?, ?, ?, ?, ?)').run(
+      q('INSERT INTO trips (name, description, start_date, end_date, created_by, owner_id) VALUES (?, ?, ?, ?, ?, ?)').run(
         name,
         description,
         startDate || null,
         endDate || null,
+        req.user.id,
         req.user.id,
       ).lastInsertRowid,
     );
@@ -81,13 +85,13 @@ tripsRouter.post('/api/trips', async (req, res) => {
     return id;
   });
   try {
-    const folder = await storage.createFolder(`${safeName(name)} (${id})`, rootId);
+    const folder = await storageFor(req.user.id).createFolder(`${safeName(name)} (${id})`, rootId);
     q('UPDATE trips SET drive_folder_id = ? WHERE id = ?').run(folder, id);
   } catch (err) {
     q('DELETE FROM trips WHERE id = ?').run(id);
     throw err;
   }
-  res.status(201).json({ trip: tripSummary(q('SELECT * FROM trips WHERE id = ?').get(id), 'admin') });
+  res.status(201).json({ trip: tripSummary(q('SELECT * FROM trips WHERE id = ?').get(id), 'admin', req.user.id) });
 });
 
 tripsRouter.get('/api/trips/:id', (req, res) => {
@@ -98,7 +102,7 @@ tripsRouter.get('/api/trips/:id', (req, res) => {
      WHERE m.trip_id = ? AND m.status IN ('ready','processing') GROUP BY u.id ORDER BY n DESC`,
   ).all(trip.id);
   res.json({
-    trip: tripSummary(trip, role),
+    trip: tripSummary(trip, role, req.user.id),
     me: { faceOptOut: Boolean(me?.face_opt_out), claimedPersonId: me?.claimed_person_id || null, isMember: Boolean(me) },
     uploaders,
   });
@@ -128,11 +132,13 @@ tripsRouter.patch('/api/trips/:id', async (req, res) => {
   }
   if (b.archived !== undefined) sets.archived = b.archived ? 1 : 0;
   if (b.approveJoins !== undefined) sets.approve_joins = b.approveJoins ? 1 : 0;
-  if (trip.archived && Object.keys(sets).some((k) => k !== 'archived')) throw new HttpError(403, 'archived', 'Unarchive the trip before editing it');
+  if (b.facesOn !== undefined && trip.owner_id !== req.user.id) throw forbidden('Only the trip owner can turn face grouping on or off');
+  if (trip.archived && (b.facesOn !== undefined || Object.keys(sets).some((k) => k !== 'archived'))) throw new HttpError(403, 'archived', 'Unarchive the trip before editing it');
   const keys = Object.keys(sets);
   if (keys.length) q(`UPDATE trips SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => sets[k]), trip.id);
-  if (sets.name && trip.drive_folder_id) storage.renameFolder(trip.drive_folder_id, `${safeName(sets.name)} (${trip.id})`).catch(() => {});
-  res.json({ trip: tripSummary(q('SELECT * FROM trips WHERE id = ?').get(trip.id), 'admin') });
+  if (b.facesOn !== undefined) await setTripFaces(trip.id, Boolean(b.facesOn));
+  if (sets.name && trip.drive_folder_id) storageFor(trip.owner_id).renameFolder(trip.drive_folder_id, `${safeName(sets.name)} (${trip.id})`).catch(() => {});
+  res.json({ trip: tripSummary(q('SELECT * FROM trips WHERE id = ?').get(trip.id), 'admin', req.user.id) });
 });
 
 // Someone opened the album: whose turn is it? Shared by all members, so each opening shows the next animation.
@@ -149,19 +155,30 @@ tripsRouter.post('/api/trips/:id/open', async (req, res) => {
   res.json({ turn: opens - 1, people });
 });
 
-tripsRouter.delete('/api/trips/:id', async (req, res) => {
-  const { trip } = requireTrip(req.user, int(req.params.id), 'admin');
-  if (String(req.body?.confirm || '').trim() !== trip.name) throw bad('Type the trip name exactly to confirm');
-  for (const u of q('SELECT u.* FROM uploads u JOIN media m ON m.id = u.media_id WHERE m.trip_id = ?').all(trip.id)) {
-    await storage.cancelUpload(u.drive_session_uri).catch(() => {});
+/** Drop unfinished uploads matching a condition on uploads u and media m. */
+export async function cancelUploads(where, ...args) {
+  for (const u of q(`SELECT u.*, m.trip_id FROM uploads u JOIN media m ON m.id = u.media_id WHERE m.status = 'uploading' AND ${where}`).all(...args)) {
+    await tripStorage(u.trip_id).cancelUpload(u.drive_session_uri).catch(() => {});
     await rm(u.tmp_path, { force: true });
+    q("DELETE FROM media WHERE id = ? AND status = 'uploading'").run(u.media_id);
   }
-  if (trip.drive_folder_id) await storage.trash(trip.drive_folder_id); // originals go to Drive trash
+}
+
+/** Everything Tripics keeps about a trip. The originals in the owner's Drive are not touched. */
+export async function removeTrip(trip) {
+  await cancelUploads('m.trip_id = ?', trip.id);
+  for (const u of q('SELECT u.tmp_path FROM uploads u JOIN media m ON m.id = u.media_id WHERE m.trip_id = ?').all(trip.id)) await rm(u.tmp_path, { force: true });
   q('DELETE FROM trips WHERE id = ?').run(trip.id); // cascades media, members, invites
   await deleteTripFaces(trip.id);
-  await rm(join(paths.thumbs, String(trip.id)), { recursive: true, force: true });
-  await rm(join(paths.faces, String(trip.id)), { recursive: true, force: true });
-  await rm(join(paths.play, String(trip.id)), { recursive: true, force: true });
+  for (const dir of [paths.thumbs, paths.faces, paths.play]) await rm(join(dir, String(trip.id)), { recursive: true, force: true });
+}
+
+tripsRouter.delete('/api/trips/:id', async (req, res) => {
+  const { trip } = requireTrip(req.user, int(req.params.id), 'admin');
+  if (trip.owner_id !== req.user.id) throw forbidden('Only the trip owner can delete it');
+  if (String(req.body?.confirm || '').trim() !== trip.name) throw bad('Type the trip name exactly to confirm');
+  if (trip.drive_folder_id) await storageFor(trip.owner_id).trash(trip.drive_folder_id); // originals go to Drive trash
+  await removeTrip(trip);
   res.json({ ok: true });
 });
 
@@ -170,7 +187,7 @@ tripsRouter.delete('/api/trips/:id', async (req, res) => {
 tripsRouter.get('/api/trips/:id/members', (req, res) => {
   const { trip, role } = requireTrip(req.user, int(req.params.id));
   const rows = q(
-    `SELECT u.id, u.name, u.email, u.avatar_url, u.is_owner, m.role, m.status, m.joined_at, m.claimed_person_id, m.face_opt_out,
+    `SELECT u.id, u.name, u.email, u.avatar_url, m.role, m.status, m.joined_at, m.claimed_person_id, m.face_opt_out,
        (SELECT COUNT(*) FROM media x WHERE x.trip_id = m.trip_id AND x.uploader_id = u.id AND x.status IN ('ready','processing')) uploads
      FROM members m JOIN users u ON u.id = m.user_id WHERE m.trip_id = ?
      ORDER BY CASE m.role WHEN 'admin' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.name`,
@@ -183,7 +200,7 @@ tripsRouter.get('/api/trips/:id/members', (req, res) => {
         name: r.name,
         email: role === 'admin' || r.id === req.user.id ? r.email : undefined,
         avatarUrl: r.avatar_url,
-        isOwner: Boolean(r.is_owner),
+        isOwner: r.id === trip.owner_id,
         role: r.role,
         status: r.status,
         joinedAt: r.joined_at,
@@ -193,9 +210,7 @@ tripsRouter.get('/api/trips/:id/members', (req, res) => {
   });
 });
 
-function activeAdmins(tripId) {
-  return q("SELECT COUNT(*) n FROM members WHERE trip_id = ? AND role = 'admin' AND status = 'active'").get(tripId).n;
-}
+const keepOwner = () => new HttpError(409, 'trip_owner', "The trip is stored in the owner's Drive, so they stay its admin");
 
 tripsRouter.patch('/api/trips/:id/members/:userId', (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id), 'admin');
@@ -206,7 +221,7 @@ tripsRouter.patch('/api/trips/:id/members/:userId', (req, res) => {
   if (approve) q("UPDATE members SET status = 'active' WHERE trip_id = ? AND user_id = ?").run(trip.id, userId);
   if (role) {
     if (!['admin', 'editor', 'viewer'].includes(role)) throw bad('Unknown role');
-    if (m.role === 'admin' && role !== 'admin' && activeAdmins(trip.id) <= 1) throw new HttpError(409, 'last_admin', 'A trip must keep at least one admin');
+    if (role !== 'admin' && userId === trip.owner_id) throw keepOwner();
     q('UPDATE members SET role = ? WHERE trip_id = ? AND user_id = ?').run(role, trip.id, userId);
   }
   res.json({ ok: true });
@@ -219,7 +234,7 @@ tripsRouter.delete('/api/trips/:id/members/:userId', (req, res) => {
   const { trip } = requireTrip(req.user, tripId, self ? 'viewer' : 'admin');
   const m = q('SELECT * FROM members WHERE trip_id = ? AND user_id = ?').get(trip.id, userId);
   if (!m) throw notFound('Member not found');
-  if (m.role === 'admin' && m.status === 'active' && activeAdmins(trip.id) <= 1) throw new HttpError(409, 'last_admin', 'A trip must keep at least one admin');
+  if (userId === trip.owner_id) throw keepOwner();
   q('DELETE FROM members WHERE trip_id = ? AND user_id = ?').run(trip.id, userId);
   res.json({ ok: true });
 });
@@ -268,13 +283,14 @@ tripsRouter.get('/api/trips/:id/invites', (req, res) => {
   res.json({ invites: rows.map(inviteJson) });
 });
 
-tripsRouter.post('/api/trips/:id/invites', (req, res) => {
+const inviteLimit = perUser(60, 3600_000, 'Too many invites. Try again in an hour.');
+tripsRouter.post('/api/trips/:id/invites', inviteLimit, (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id), 'admin', { write: true });
   res.status(201).json(createInvite(trip.id, req.user.id, req.body || {}));
 });
 
 // Reset: revoke every open link invite and issue a fresh one.
-tripsRouter.post('/api/trips/:id/invites/reset', (req, res) => {
+tripsRouter.post('/api/trips/:id/invites/reset', inviteLimit, (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id), 'admin', { write: true });
   const out = tx(() => {
     q('UPDATE invites SET revoked = 1 WHERE trip_id = ? AND email IS NULL').run(trip.id);
@@ -295,7 +311,7 @@ function findInvite(token, user) {
   if (i.expires_at && i.expires_at < new Date().toISOString()) throw new HttpError(410, 'invite_expired', 'This invite link has expired.');
   if (i.max_uses != null && i.uses >= i.max_uses) throw new HttpError(410, 'invite_used', 'This invite link has been used the maximum number of times.');
   if (i.email && i.email !== user.email.toLowerCase())
-    throw new HttpError(403, 'invite_wrong_account', `This invite is for ${i.email}. Sign in with that Google account.`);
+    throw new HttpError(403, 'invite_wrong_account', 'This invite is for a different Google account. Sign in with the one it was sent to.');
   return i;
 }
 
@@ -309,7 +325,7 @@ tripsRouter.get('/api/invites/:token', (req, res) => {
     role: i.role,
     invitedBy: by?.name,
     requiresApproval: Boolean(trip.approve_joins),
-    membership: req.user.is_owner ? { role: 'admin', status: 'active' } : member || null,
+    membership: member || null,
     memberCount: q("SELECT COUNT(*) n FROM members WHERE trip_id = ? AND status = 'active'").get(trip.id).n,
   });
 });
@@ -320,7 +336,8 @@ tripsRouter.post('/api/invites/:token/accept', (req, res) => {
     const trip = q('SELECT * FROM trips WHERE id = ?').get(i.trip_id);
     const existing = q('SELECT * FROM members WHERE trip_id = ? AND user_id = ?').get(trip.id, req.user.id);
     if (existing) return { tripId: trip.id, status: existing.status };
-    const status = trip.approve_joins && !req.user.is_owner ? 'pending' : 'active';
+    if (q('SELECT COUNT(*) n FROM members WHERE trip_id = ?').get(trip.id).n >= config.limits.members) throw new HttpError(409, 'trip_full', 'This trip has reached its member limit');
+    const status = trip.approve_joins ? 'pending' : 'active';
     q('INSERT INTO members (trip_id, user_id, role, status) VALUES (?, ?, ?, ?)').run(trip.id, req.user.id, i.role, status);
     q('UPDATE invites SET uses = uses + 1 WHERE id = ?').run(i.id);
     return { tripId: trip.id, status };
