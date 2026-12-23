@@ -292,6 +292,20 @@ describe('uploads, gallery, downloads', () => {
     assert.equal(r.data.error.code, 'duplicate');
   });
 
+  test('a duplicate can be uploaded again when asked, and still counts as one later', async () => {
+    const body = { name: 'copy.jpg', size: photo1.length, mime: 'image/jpeg', sha256: sha(photo1) };
+    const s = await owner.post(`/api/trips/${tripId}/uploads`, { ...body, again: true });
+    assert.equal(s.status, 201);
+    const resumed = await owner.post(`/api/trips/${tripId}/uploads`, { ...body, again: true });
+    assert.equal(resumed.data.mediaId, s.data.mediaId); // a reload resumes the copy instead of starting another
+    await owner.req('PUT', `/api/uploads/${s.data.uploadId}`, photo1, { 'content-range': `bytes 0-${photo1.length - 1}/${photo1.length}` });
+    const m = await waitReady(owner, s.data.mediaId);
+    assert.equal(m.status, 'ready');
+    assert.equal(m.sha256, sha(photo1));
+    assert.equal((await owner.post(`/api/trips/${tripId}/uploads`, body)).status, 409);
+    assert.equal((await owner.del(`/api/media/${s.data.mediaId}`)).status, 200);
+  });
+
   test('bytes are sniffed: a text file named .jpg is rejected', async () => {
     const fake = Buffer.from('hello this is not an image at all');
     const s = await editor.post(`/api/trips/${tripId}/uploads`, { name: 'evil.jpg', size: fake.length, mime: 'image/jpeg', sha256: sha(fake) });

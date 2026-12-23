@@ -15,7 +15,7 @@ vec2 fit(float z,vec2 o){vec2 u=v-.5;if(aspect>plate){u.y*=plate/aspect;u.y-=(1.
 vec4 at(sampler2D s,vec2 u){return texture2D(s,vec2(u.x,1.-u.y));}
 float wind(vec2 u){return fb(vec2(u.x*3.-t*.32,u.y*2.+t*.06));}
 vec2 stir(vec2 u,vec4 ms,float w){
-  float crown=sin(t*.9+floor(u.x*9.)*1.7+u.x*5.)*.0036+sin(t*2.3+u.x*60.+u.y*40.)*.0009;
+  float crown=sin(t*.9+u.x*20.)*.0036+sin(t*2.3+u.x*60.+u.y*40.)*.0009;
   float stem=sin(t*1.35+u.x*13.+u.y*9.)*.0021+sin(t*2.6+u.x*41.+u.y*23.)*.0006;
   return vec2(ms.g*crown*(.45+w)+ms.b*stem*(.3+w*1.3)*(.5+smoothstep(.27,0.,u.y)),ms.g*sin(t*1.7+u.x*52.)*.0008);
 }
@@ -24,9 +24,8 @@ vec2 stir(vec2 u,vec4 ms,float w){
 const BACK = `${HEAD}uniform sampler2D sky;
 void main(){
   vec2 su=fit(1.+k*.02,m*.004),bp=su*vec2(8.*plate,8.);
-  vec2 q=vec2((su.x-.5)*plate/1.7778+.5-t*.0022,su.y)+(vec2(fb(bp+t*.02),fb(bp+31.-t*.017))-.5)*.005;
-  q.x=1.-abs(mod(q.x,2.)-1.); // the clouds travel for ever: the strip mirrors at its ends
-  vec3 c=at(sky,q).rgb;
+  vec2 q=vec2((su.x-.5)*plate/1.7778*.9+.5-sin(t*.033)*.064,(su.y-.5)*.9+.5)+(vec2(fb(bp+t*.02),fb(bp+31.-t*.017))-.5)*.005;
+  vec3 c=at(sky,q).rgb; // shown a little enlarged, so the clouds can drift both ways without reaching an end
   vec2 u=fit(1.+k*.05,m*.008);vec4 ms=at(mask,u);float w=wind(u),ring=0.;vec2 d=stir(u,ms,w);
   if(ms.r>.3){
     float far=clamp((.35-u.y)*8.,.12,1.);vec2 r=vec2(u.x*22.*plate,u.y*210.);

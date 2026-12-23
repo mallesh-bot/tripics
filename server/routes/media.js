@@ -11,7 +11,7 @@ import { deletePhotoFaces, getFace, getPerson, mediaIdsForPerson, photoFaceList 
 import { addUsage, atOnce, checkUsage } from '../limits.js';
 import { enqueue, playbackPath } from '../processing.js';
 import { storageConnected, storageFor, tripStorage } from '../storage/index.js';
-import { bad, contentDisposition, forbidden, HttpError, int, notFound, safeName } from '../util.js';
+import { bad, contentDisposition, forbidden, HttpError, int, notFound, randomToken, safeName } from '../util.js';
 
 export const mediaRouter = Router();
 
@@ -61,25 +61,28 @@ mediaRouter.post('/api/trips/:id/uploads', async (req, res) => {
   if (!/^(image|video)\//.test(mime)) mime = EXT_MIME[ext] || '';
   if (!mime) throw new HttpError(415, 'unsupported', 'Only photos and videos can be uploaded');
 
-  const existing = q('SELECT * FROM media WHERE trip_id = ? AND sha256 = ?').get(trip.id, sha);
-  if (existing) {
-    if (existing.status === 'uploading' && existing.uploader_id === req.user.id) {
-      const up = q('SELECT * FROM uploads WHERE media_id = ?').get(existing.id);
+  // A copy someone chose to add again is stored as "<sha256>:<random>", because a trip holds each value once.
+  let key = sha;
+  for (const m of q("SELECT * FROM media WHERE trip_id = ? AND sha256 BETWEEN ? AND ? || ':~'").all(trip.id, sha, sha)) {
+    const mine = m.uploader_id === req.user.id;
+    if (m.status === 'uploading' && mine) {
+      const up = q('SELECT * FROM uploads WHERE media_id = ?').get(m.id);
       if (up) {
         const st = await storage.queryUpload(up.drive_session_uri, up.total_bytes).catch(() => null);
         if (st) {
           q('UPDATE uploads SET bytes_confirmed = ? WHERE id = ?').run(st.confirmed, up.id);
-          return res.json({ uploadId: up.id, mediaId: existing.id, bytesConfirmed: st.confirmed, chunkSize: config.chunkBytes, resumed: true });
+          return res.json({ uploadId: up.id, mediaId: m.id, bytesConfirmed: st.confirmed, chunkSize: config.chunkBytes, resumed: true });
         }
       }
-      q('DELETE FROM media WHERE id = ?').run(existing.id); // stale session: start over
-    } else if (existing.status === 'failed') {
-      q('DELETE FROM media WHERE id = ?').run(existing.id);
+      q('DELETE FROM media WHERE id = ?').run(m.id); // stale session: start over
+    } else if (m.status === 'failed') {
+      q('DELETE FROM media WHERE id = ?').run(m.id);
+    } else if (b.again === true) {
+      key = `${sha}:${randomToken(6)}`;
     } else {
-      const by = q('SELECT name FROM users WHERE id = ?').get(existing.uploader_id)?.name;
-      const mine = existing.uploader_id === req.user.id;
+      const by = q('SELECT name FROM users WHERE id = ?').get(m.uploader_id)?.name;
       throw new HttpError(409, 'duplicate', mine ? 'Already uploaded' : `Already in this trip${by ? ` (uploaded by ${by})` : ''}`, {
-        mediaId: existing.id,
+        mediaId: m.id,
       });
     }
   }
@@ -106,7 +109,7 @@ mediaRouter.post('/api/trips/:id/uploads', async (req, res) => {
   const mediaId = Number(
     q(
       "INSERT INTO media (trip_id, uploader_id, kind, drive_name, original_name, mime, size, sha256, taken_at, status) VALUES (?,?,?,?,?,?,?,?,?, 'uploading')",
-    ).run(trip.id, req.user.id, kind, driveName, name, mime, size, sha, takenAt).lastInsertRowid,
+    ).run(trip.id, req.user.id, kind, driveName, name, mime, size, key, takenAt).lastInsertRowid,
   );
   let session;
   try {
@@ -261,7 +264,7 @@ mediaRouter.get('/api/media/:id', async (req, res) => {
     camera: media.camera,
     lat: media.lat,
     lng: media.lng,
-    sha256: media.sha256,
+    sha256: media.sha256.slice(0, 64),
     createdAt: media.created_at,
     error: media.error,
     uploader: uploader && { id: uploader.id, name: uploader.name, avatarUrl: uploader.avatar_url },

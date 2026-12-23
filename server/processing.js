@@ -228,7 +228,7 @@ async function processMedia(mediaId) {
       const h = await hashFile(file);
       const problems = [];
       if (h.size !== media.size) problems.push(`size ${h.size} != ${media.size}`);
-      if (h.sha256 !== media.sha256) problems.push('SHA-256 mismatch');
+      if (h.sha256 !== media.sha256.slice(0, 64)) problems.push('SHA-256 mismatch');
       if (media.md5 && h.md5 !== media.md5) problems.push('Drive MD5 mismatch');
       if (problems.length) {
         await tripStorage(media.trip_id).trash(media.drive_file_id).catch(() => {});

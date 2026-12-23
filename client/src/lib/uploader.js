@@ -1,11 +1,11 @@
 // Resumable chunked uploader (UP-3, UP-4, UP-10).
-// - SHA-256 per file (streamed, works for multi-GB videos), duplicates skipped by the server.
-// - 8 MB chunks, 3 files in parallel, auto-retry with backoff, resumes after drops.
+// - SHA-256 per file (streamed, works for multi-GB videos); the server refuses duplicates unless asked again.
+// - 8 MB chunks, 5 files in parallel, auto-retry with backoff, resumes after drops.
 // - Queue persisted in IndexedDB (File objects included) so it resumes after a reload.
 import { createSHA256 } from 'hash-wasm';
 import { api, ApiError } from '../api.js';
 
-const PARALLEL = 3;
+const PARALLEL = 5; // the server allows 6 chunks at once per person
 const HASH_SLICE = 8 * 1024 * 1024;
 const IMAGE_EXT = /\.(jpe?g|png|heic|heif|webp|gif|avif|tiff?|dng)$/i;
 const VIDEO_EXT = /\.(mp4|mov|m4v|3gp|mkv|webm|avi)$/i;
@@ -37,7 +37,7 @@ export const uploader = {
   },
   isMedia: (f) => /^(image|video)\//.test(f.type) || IMAGE_EXT.test(f.name) || VIDEO_EXT.test(f.name),
 
-  add(tripId, files, { restoredKey } = {}) {
+  add(tripId, files, { restoredKey, again } = {}) {
     const added = [];
     for (const file of files) {
       if (!uploader.isMedia(file)) continue;
@@ -46,6 +46,7 @@ export const uploader = {
         key: restoredKey || `${tripId}:${file.name}:${file.size}:${file.lastModified}`,
         tripId,
         file,
+        again, // upload even if the trip already has this file
         name: file.name,
         size: file.size,
         kind: /^video\//.test(file.type) || VIDEO_EXT.test(file.name) ? 'video' : 'photo',
@@ -74,6 +75,22 @@ export const uploader = {
     pump();
   },
 
+  /** The person chose to add another copy of files the trip already has. */
+  uploadAgain(ids) {
+    for (const id of ids) {
+      const it = items.get(id);
+      if (it?.status !== 'duplicate') continue;
+      patch(it, { status: 'queued', again: true, error: null, attempts: 0 });
+      persist.put(it);
+    }
+    pump();
+  },
+
+  skipDuplicates() {
+    for (const [id, it] of items) if (it.status === 'duplicate') items.delete(id);
+    emit();
+  },
+
   async cancel(id) {
     const it = items.get(id);
     if (!it) return;
@@ -97,7 +114,7 @@ export const uploader = {
   async restore() {
     const rows = await persist.all().catch(() => []);
     for (const r of rows) {
-      if (r.file) uploader.add(r.tripId, [r.file], { restoredKey: r.key });
+      if (r.file) uploader.add(r.tripId, [r.file], { restoredKey: r.key, again: r.again });
     }
     return rows.length;
   },
@@ -192,6 +209,7 @@ async function run(item) {
           size: f.size,
           mime: f.type,
           sha256: item.sha256,
+          again: item.again,
           lastModified: f.lastModified,
           tzOffset: new Date(f.lastModified || Date.now()).getTimezoneOffset(),
         });
@@ -307,7 +325,7 @@ const persist = (() => {
   return {
     async put(item) {
       try {
-        await wrap((await store('readwrite')).put({ key: item.key, tripId: item.tripId, file: item.file, addedAt: Date.now() }));
+        await wrap((await store('readwrite')).put({ key: item.key, tripId: item.tripId, file: item.file, again: item.again, addedAt: Date.now() }));
       } catch {}
     },
     async del(key) {

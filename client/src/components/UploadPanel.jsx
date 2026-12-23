@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { uploader } from '../lib/uploader.js';
-import { bytes, speed } from '../lib/format.js';
+import { bytes, plural, speed } from '../lib/format.js';
 import { Icon } from './ui.jsx';
 
 const LABEL = {
@@ -22,16 +22,19 @@ export default function UploadPanel() {
   const active = items.filter((i) => ['queued', 'hashing', 'uploading', 'finishing'].includes(i.status));
   const failed = items.filter((i) => i.status === 'failed');
   const done = items.filter((i) => i.status === 'done').length;
-  const dup = items.filter((i) => i.status === 'duplicate').length;
-  const totalBytes = active.reduce((s, i) => s + i.size, 0);
-  const sentBytes = active.reduce((s, i) => s + (i.status === 'uploading' || i.status === 'finishing' ? i.sent : 0), 0);
+  const dups = items.filter((i) => i.status === 'duplicate');
+  // Progress covers the whole batch, so finished files count too.
+  const finished = items.filter((i) => ['done', 'duplicate'].includes(i.status));
+  const total = active.length + finished.length;
+  const totalBytes = [...active, ...finished].reduce((s, i) => s + i.size, 0);
+  const sentBytes = finished.reduce((s, i) => s + i.size, 0) + active.reduce((s, i) => s + (i.status === 'uploading' || i.status === 'finishing' ? i.sent : 0), 0);
   const totalSpeed = active.reduce((s, i) => s + (i.status === 'uploading' ? i.speed || 0 : 0), 0);
-  const pct = totalBytes ? Math.round((sentBytes / totalBytes) * 100) : 100;
+  const pct = totalBytes ? Math.floor((sentBytes / totalBytes) * 100) : 100;
 
   let summary;
-  if (active.length) summary = `Uploading ${active.length} ${active.length === 1 ? 'file' : 'files'} · ${pct}%`;
+  if (active.length) summary = `${finished.length.toLocaleString()} of ${plural(total, 'file')} done · ${pct}%`;
   else if (failed.length) summary = `${failed.length} failed`;
-  else summary = `${done} uploaded${dup ? `, ${dup} skipped` : ''}`;
+  else summary = `${done} uploaded${dups.length ? `, ${dups.length} already in trip` : ''}`;
 
   return (
     <section className={`uploads ${open ? 'open' : ''}`} aria-label="Uploads">
@@ -51,6 +54,17 @@ export default function UploadPanel() {
       {open && (
         <>
           {active.length > 0 && <p className="uploads-hint">Keep this tab open. Uploads resume automatically if your connection drops.</p>}
+          {dups.length > 0 && (
+            <div className="uploads-ask" role="status">
+              <p>{plural(dups.length, 'file is', 'files are')} already in this trip. Upload again?</p>
+              <button className="btn btn-sm" onClick={uploader.skipDuplicates}>
+                {dups.length > 1 ? 'Skip all' : 'Skip'}
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={() => uploader.uploadAgain(dups.map((i) => i.id))}>
+                {dups.length > 1 ? 'Upload all again' : 'Upload again'}
+              </button>
+            </div>
+          )}
           <ul className="uploads-list">
             {items.map((i) => (
               <li key={i.id} className={`up up-${i.status}`}>
@@ -73,6 +87,11 @@ export default function UploadPanel() {
                 {['failed', 'canceled'].includes(i.status) && (
                   <button className="iconbtn" onClick={() => uploader.retry(i.id)} title="Retry" aria-label={`Retry ${i.name}`}>
                     <Icon name="refresh" size={18} />
+                  </button>
+                )}
+                {i.status === 'duplicate' && dups.length > 1 && (
+                  <button className="btn btn-sm btn-ghost" onClick={() => uploader.uploadAgain([i.id])} aria-label={`Upload ${i.name} again`}>
+                    Upload again
                   </button>
                 )}
                 {['queued', 'hashing', 'uploading'].includes(i.status) && (

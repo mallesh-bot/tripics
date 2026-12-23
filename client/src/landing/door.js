@@ -216,7 +216,8 @@ export function startDoor(root, { tall, onReady, onFail }) {
     const [q0, q1, q2] = doorway[LAST];
     const cx = ((q0[0] + q1[0]) / 2 - 0.5) * size;
     const cy = ((q0[1] + q2[1]) / 2 - 0.5) * size;
-    const S = scale * (tall ? 6.5 : 7.5) ** go;
+    const wide = (W * 1.12) / ((q1[0] - q0[0]) * size * scale); // enough for the doorway to pass the sides of any screen
+    const S = scale * Math.max(tall ? 6.5 : 7.5, wide) ** go;
     const X = mix(x + cx * scale, W / 2, go) - cx * S;
     const Y = mix(y + cy * scale, H / 2, go) - cy * S;
     doorEl.style.transform = `translate(${X - (size * S) / 2}px,${Y - (size * S) / 2}px) scale(${S})`;

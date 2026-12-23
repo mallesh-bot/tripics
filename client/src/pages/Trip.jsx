@@ -173,9 +173,11 @@ export default function Trip() {
     const tooBig = files.filter((f) => f.size > me.maxFileBytes);
     const ok = files.filter((f) => f.size <= me.maxFileBytes);
     const n = uploader.add(tripId, ok);
+    const waiting = ok.filter(uploader.isMedia).length - n; // add() ignores files still in the upload list
     if (tooBig.length) toast(`${plural(tooBig.length, 'file')} over ${bytes(me.maxFileBytes)} skipped`, 'error');
     if (n) toast(`Uploading ${plural(n, 'file')}`);
-    else if (files.length && !tooBig.length) toast('No photos or videos found in that selection', 'error');
+    if (waiting) toast(`${plural(waiting, 'file is', 'files are')} already in the upload list`);
+    else if (!n && files.length && !tooBig.length) toast('No photos or videos found in that selection', 'error');
   }
 
   const update = useMutation({
