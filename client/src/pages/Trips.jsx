@@ -105,7 +105,7 @@ export default function Trips() {
         <Empty icon="photos" title="No trips yet">
           {me.canCreateTrips ? (
             <>
-              <p>Create a trip and invite friends with a link. If a friend invited you, open their link.</p>
+              <p>Create a trip and invite friends with a link. If a friend invited you, open their link, or sign in with the email address they invited.</p>
               <button className="btn btn-primary" onClick={() => setCreating(true)}>
                 <Icon name="plus" size={18} /> New trip
               </button>

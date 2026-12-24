@@ -51,6 +51,7 @@ function tripSummary(t, role, userId) {
 // ---------- trips ----------
 
 tripsRouter.get('/api/trips', (req, res) => {
+  joinEmailInvites(req.user);
   const rows = q(
     "SELECT t.*, m.role FROM trips t JOIN members m ON m.trip_id = t.id AND m.user_id = ? AND m.status = 'active' ORDER BY COALESCE(t.start_date, t.created_at) DESC",
   ).all(req.user.id);
@@ -236,6 +237,8 @@ tripsRouter.delete('/api/trips/:id/members/:userId', (req, res) => {
   if (!m) throw notFound('Member not found');
   if (userId === trip.owner_id) throw keepOwner();
   q('DELETE FROM members WHERE trip_id = ? AND user_id = ?').run(trip.id, userId);
+  // An unused email invite would bring them straight back.
+  q('UPDATE invites SET revoked = 1 WHERE trip_id = ? AND email = (SELECT lower(email) FROM users WHERE id = ?)').run(trip.id, userId);
   res.json({ ok: true });
 });
 
@@ -330,17 +333,32 @@ tripsRouter.get('/api/invites/:token', (req, res) => {
   });
 });
 
+function acceptInvite(i, user) {
+  const trip = q('SELECT * FROM trips WHERE id = ?').get(i.trip_id);
+  const existing = q('SELECT * FROM members WHERE trip_id = ? AND user_id = ?').get(trip.id, user.id);
+  if (existing) return { tripId: trip.id, status: existing.status };
+  if (q('SELECT COUNT(*) n FROM members WHERE trip_id = ?').get(trip.id).n >= config.limits.members) throw new HttpError(409, 'trip_full', 'This trip has reached its member limit');
+  const status = trip.approve_joins ? 'pending' : 'active';
+  q('INSERT INTO members (trip_id, user_id, role, status) VALUES (?, ?, ?, ?)').run(trip.id, user.id, i.role, status);
+  q('UPDATE invites SET uses = uses + 1 WHERE id = ?').run(i.id);
+  return { tripId: trip.id, status };
+}
+
+/** Friends invited by email join by signing in with that address (Google has verified it); no link needed. */
+function joinEmailInvites(user) {
+  const rows = q('SELECT * FROM invites WHERE email = ? AND revoked = 0 AND uses < max_uses AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC').all(
+    user.email.toLowerCase(),
+    new Date().toISOString(),
+  );
+  for (const i of rows) {
+    try {
+      tx(() => acceptInvite(i, user));
+    } catch (err) {
+      if (err.code !== 'trip_full') throw err; // a full trip must not block the others
+    }
+  }
+}
+
 tripsRouter.post('/api/invites/:token/accept', (req, res) => {
-  const result = tx(() => {
-    const i = findInvite(req.params.token, req.user);
-    const trip = q('SELECT * FROM trips WHERE id = ?').get(i.trip_id);
-    const existing = q('SELECT * FROM members WHERE trip_id = ? AND user_id = ?').get(trip.id, req.user.id);
-    if (existing) return { tripId: trip.id, status: existing.status };
-    if (q('SELECT COUNT(*) n FROM members WHERE trip_id = ?').get(trip.id).n >= config.limits.members) throw new HttpError(409, 'trip_full', 'This trip has reached its member limit');
-    const status = trip.approve_joins ? 'pending' : 'active';
-    q('INSERT INTO members (trip_id, user_id, role, status) VALUES (?, ?, ?, ?)').run(trip.id, req.user.id, i.role, status);
-    q('UPDATE invites SET uses = uses + 1 WHERE id = ?').run(i.id);
-    return { tripId: trip.id, status };
-  });
-  res.json(result);
+  res.json(tx(() => acceptInvite(findInvite(req.params.token, req.user), req.user)));
 });

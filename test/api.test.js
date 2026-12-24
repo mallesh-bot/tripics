@@ -220,6 +220,22 @@ describe('invites and roles', () => {
     assert.equal((await outsider.get('/api/invites/not-a-real-token')).status, 404);
   });
 
+  test('an email invite joins on sign-in, once, and not after being removed', async () => {
+    const invite = () => owner.post(`/api/trips/${tripId}/invites`, { role: 'viewer', email: 'Mailed@test.dev' });
+    const trips = async (c) => (await c.get('/api/trips')).data.trips.map((t) => t.id);
+    await invite();
+    await invite(); // a spare one must not bring a removed friend back
+    const mailed = await new Client().login('mailed@test.dev', 'Mailed');
+    assert.ok((await trips(mailed)).includes(tripId));
+    assert.ok(!(await trips(outsider)).includes(tripId));
+    const { id } = (await mailed.get('/api/me')).data.user;
+    assert.equal((await owner.del(`/api/trips/${tripId}/members/${id}`)).status, 200);
+    assert.ok(!(await trips(mailed)).includes(tripId));
+    const revoked = (await invite()).data.invite.id;
+    await owner.del(`/api/trips/${tripId}/invites/${revoked}`);
+    assert.ok(!(await trips(mailed)).includes(tripId));
+  });
+
   test('email invite only works for that account', async () => {
     const r = await owner.post(`/api/trips/${tripId}/invites`, { role: 'viewer', email: 'someone@test.dev' });
     assert.equal((await outsider.get(`/api/invites/${r.data.token}`)).status, 403);

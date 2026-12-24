@@ -49,7 +49,7 @@ function InvitePanel({ trip }) {
     try {
       const r = await api.post(`/api/trips/${trip.id}/invites`, { role, email, expiresInDays: Number(days) || 0 });
       await navigator.clipboard?.writeText(r.url).catch(() => {});
-      toast(`Link for ${email} copied. Only that Google account can use it.`);
+      toast(`Invited ${email}. They'll see the trip when they sign in with that address.`);
       setEmail('');
       qc.invalidateQueries({ queryKey: ['invites', trip.id] });
     } catch (e2) {
@@ -134,6 +134,7 @@ function InvitePanel({ trip }) {
         <button className="btn" disabled={trip.archived}>
           Invite by email
         </button>
+        <span className="muted small">No email is sent. Tell them to sign in at {location.host} with this address.</span>
       </form>
 
       {invites.data?.invites.length > 0 && (
