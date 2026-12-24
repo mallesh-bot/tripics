@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLocation } from 'react-router-dom';
 import { Virtuoso } from 'react-virtuoso';
 import { api, downloadZip, thumbUrl } from '../api.js';
 import { dayTitle, duration, plural } from '../lib/format.js';
-import { Empty, Icon, Spinner, useToast } from './ui.jsx';
+import { Empty, Icon, Spinner, useBackToClose, useToast } from './ui.jsx';
 import Viewer from './Viewer.jsx';
 
 const GAP = 8;
+/** Where each visited page's photos were scrolled to, so going back lands on the same row. */
+export const savedScroll = new Map(); // history entry -> Virtuoso state
 const shape = (it) => Math.min(2.4, Math.max(0.56, it.width && it.height ? it.width / it.height : 1));
 
 function useWidth(ref) {
@@ -24,7 +27,10 @@ function useWidth(ref) {
 function Tile({ item, width, height, selected, selectMode, onClick, onLongPress }) {
   const [loaded, setLoaded] = useState(false);
   const [broken, setBroken] = useState(false);
+  const [tries, setTries] = useState(0);
   const timer = useRef();
+  const again = useRef();
+  useEffect(() => () => clearTimeout(again.current), []);
   const pending = item.status === 'processing' || !item.hasThumb;
   return (
     <button
@@ -49,7 +55,17 @@ function Tile({ item, width, height, selected, selectMode, onClick, onLongPress 
           {item.status === 'processing' ? <Spinner size={18} /> : <Icon name={item.kind === 'video' ? 'video' : 'photos'} size={26} />}
         </span>
       ) : (
-        <img src={thumbUrl(item.id)} alt="" loading="lazy" decoding="async" className={loaded ? 'loaded' : ''} onLoad={() => setLoaded(true)} onError={() => setBroken(true)} draggable="false" />
+        <img
+          key={tries}
+          src={thumbUrl(item.id)}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className={loaded ? 'loaded' : ''}
+          onLoad={() => setLoaded(true)}
+          onError={() => (tries < 3 ? (again.current = setTimeout(() => setTries(tries + 1), 3000 * 2 ** tries)) : setBroken(true))}
+          draggable="false"
+        />
       )}
       {item.kind === 'video' && (
         <span className="tile-badge">
@@ -73,6 +89,12 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
   const [viewerIndex, setViewerIndex] = useState(null);
+  const list = useRef();
+  const { key: page } = useLocation();
+  const restore = useRef(savedScroll.get(page));
+  useBackToClose(() => setSelectMode(false), selectMode);
+  useLayoutEffect(() => () => list.current?.getState((s) => savedScroll.set(page, s)), [page]);
+  useEffect(() => setViewerIndex(null), [page]); // a link inside the viewer led to another page
 
   const clean = Object.fromEntries(Object.entries(filters).filter(([, v]) => v));
   const qs = new URLSearchParams(clean).toString();
@@ -92,6 +114,7 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
   const dayCounts = useMemo(() => Object.fromEntries((daysQ.data?.days || []).map((d) => [d.day, d.n])), [daysQ.data]);
 
   const items = useMemo(() => mediaQ.data?.pages.flatMap((p) => p.items) || [], [mediaQ.data]);
+  const total = clean.day ? dayCounts[clean.day] : daysQ.data?.total;
   const indexOf = useMemo(() => new Map(items.map((it, i) => [it.id, i])), [items]);
 
   const rows = useMemo(() => {
@@ -159,12 +182,16 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
     refresh();
   }
 
-  async function setCover() {
-    await api.patch(`/api/trips/${tripId}`, { coverMediaId: [...selected][0] });
-    toast('Cover updated');
-    setSelectMode(false);
-    qc.invalidateQueries({ queryKey: ['trips'] });
-    qc.invalidateQueries({ queryKey: ['trip', tripId] });
+  async function setCover(id) {
+    try {
+      await api.patch(`/api/trips/${tripId}`, { coverMediaId: id });
+      toast('Banner changed');
+      setSelectMode(false);
+      qc.invalidateQueries({ queryKey: ['trips'] });
+      qc.invalidateQueries({ queryKey: ['trip', tripId] });
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   }
 
   if (mediaQ.isLoading) {
@@ -176,7 +203,15 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
       </div>
     );
   }
-  if (mediaQ.error) return <p className="error-text">{mediaQ.error.message}</p>;
+  if (mediaQ.error && !items.length)
+    return (
+      <div className="stack" ref={wrap}>
+        <p className="error-text">{mediaQ.error.message}</p>
+        <button className="btn" style={{ justifySelf: 'start' }} onClick={() => mediaQ.refetch()}>
+          Try again
+        </button>
+      </div>
+    );
   if (!items.length) {
     return (
       <div ref={wrap}>
@@ -195,6 +230,8 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
       </div>
       {width > 0 && (
         <Virtuoso
+          ref={list}
+          restoreStateFrom={restore.current}
           useWindowScroll
           data={rows}
           increaseViewportBy={{ top: 600, bottom: 1200 }}
@@ -249,7 +286,20 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
             )
           }
           components={{
-            Footer: () => (mediaQ.isFetchingNextPage ? <div className="center pad"><Spinner size={20} /></div> : <div style={{ height: 96 }} />),
+            Footer: () =>
+              mediaQ.isFetchingNextPage ? (
+                <div className="center pad">
+                  <Spinner size={20} />
+                </div>
+              ) : mediaQ.isFetchNextPageError ? (
+                <div className="center pad">
+                  <button className="btn" onClick={() => mediaQ.fetchNextPage()}>
+                    Load more photos
+                  </button>
+                </div>
+              ) : (
+                <div style={{ height: 96 }} />
+              ),
           }}
         />
       )}
@@ -262,8 +312,8 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
               <Icon name="download" size={16} /> Download
             </button>
             {role === 'admin' && selected.size === 1 && !archived && (
-              <button className="btn btn-sm" onClick={setCover}>
-                <Icon name="star" size={16} /> Cover
+              <button className="btn btn-sm" onClick={() => setCover([...selected][0])}>
+                <Icon name="star" size={16} /> Banner
               </button>
             )}
             {canDeleteSel && (
@@ -290,6 +340,8 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
             else if (viewerIndex >= items.length - 1) setViewerIndex(viewerIndex - 1);
           }}
           tripId={tripId}
+          total={total}
+          onBanner={role === 'admin' && !archived ? setCover : undefined}
         />
       )}
     </div>

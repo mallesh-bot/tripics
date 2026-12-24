@@ -56,10 +56,11 @@ peopleRouter.get('/api/people/:id', async (req, res) => {
 });
 
 peopleRouter.patch('/api/people/:id', async (req, res) => {
-  const { person } = await personWithAccess(req.user, int(req.params.id), 'editor', { write: true });
   const b = req.body || {};
+  // Anyone in the trip may pick a person's photo; names need an editor.
+  const { person } = await personWithAccess(req.user, int(req.params.id), b.name === undefined ? 'viewer' : 'editor', { write: true });
   if (b.name !== undefined) await faces.renamePerson(person.id, String(b.name || '').trim().slice(0, 60) || null);
-  if (b.coverFaceId !== undefined && !(await faces.setCover(person.id, int(b.coverFaceId)))) throw bad("Cover must be one of this person's faces");
+  if (b.coverFaceId !== undefined && !(await faces.setCover(person.id, int(b.coverFaceId)))) throw bad("Pick one of this person's photos");
   res.json({ ok: true });
 });
 

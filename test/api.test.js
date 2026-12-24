@@ -472,6 +472,35 @@ describe('faces and people', () => {
     assert.equal((await viewer.get(`/api/people/${ids.p1}`)).data.name, 'Rahul');
   });
 
+  test('anyone in the trip can pick a person\'s photo, but only from that person', async () => {
+    const own = (await viewer.get(`/api/people/${ids.p1}`)).data.faces.at(-1).id;
+    const other = (await editor.get(`/api/media/${ids.m1}`)).data.faces.find((f) => !f.personId).id;
+    assert.equal((await viewer.patch(`/api/people/${ids.p1}`, { coverFaceId: own })).status, 200);
+    assert.equal((await viewer.get(`/api/people/${ids.p1}`)).data.coverFaceId, own);
+    assert.equal((await viewer.patch(`/api/people/${ids.p1}`, { coverFaceId: other })).status, 400);
+    assert.equal((await viewer.patch(`/api/people/${ids.p1}`, { coverFaceId: own, name: 'X' })).status, 403);
+    assert.equal((await outsider.patch(`/api/people/${ids.p1}`, { coverFaceId: own })).status, 404);
+  });
+
+  test('scrolling through many previews does not use up the request limit', async () => {
+    const old = { ...config.rateLimit };
+    Object.assign(config.rateLimit, { apiPerMin: 5, imagePerMin: 12 });
+    const app = createApp().listen(0);
+    Object.assign(config.rateLimit, old);
+    await new Promise((r) => app.once('listening', r));
+    const get = async (p) => {
+      const res = await fetch(`http://127.0.0.1:${app.address().port}${p}`, { headers: { cookie: viewer.cookie } });
+      await res.arrayBuffer();
+      return res.status;
+    };
+    for (let i = 0; i < 12; i++) assert.equal(await get(`/api/media/${ids.m1}/thumb`), 200);
+    assert.equal(await get(`/api/media/${ids.m1}/thumb`), 429, 'previews have their own, higher limit');
+    for (let i = 0; i < 5; i++) assert.equal(await get('/api/trips'), 200);
+    assert.equal(await get('/api/trips'), 429);
+    app.closeAllConnections();
+    app.close();
+  });
+
   test('claim "This is me" and download photos of me', async () => {
     assert.equal((await viewer.post(`/api/trips/${tripId}/people/${ids.p1}/claim`)).status, 200);
     assert.equal((await editor.post(`/api/trips/${tripId}/people/${ids.p1}/claim`)).status, 409);

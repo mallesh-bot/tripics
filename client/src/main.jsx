@@ -18,6 +18,8 @@ const queryClient = new QueryClient({
   },
 });
 
+if (history.state?.overlay) history.back(); // reloaded with a photo open: drop its leftover back step
+
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>

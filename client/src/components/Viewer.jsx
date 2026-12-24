@@ -3,11 +3,12 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, originalUrl, playUrl, thumbUrl } from '../api.js';
 import { bytes, dateTime, duration } from '../lib/format.js';
-import { Avatar, Icon, Spinner, useToast } from './ui.jsx';
+import { Avatar, Icon, Spinner, useBackToClose, useToast } from './ui.jsx';
 
-export default function Viewer({ items, index, onIndex, onClose, onDeleted, tripId, startAt }) {
+export default function Viewer({ items, index, onIndex, onClose, onDeleted, onBanner, tripId, total, startAt }) {
   const item = items[index];
   const toast = useToast();
+  useBackToClose(onClose);
   const [info, setInfo] = useState(() => window.innerWidth > 1000);
   const [showFaces, setShowFaces] = useState(false);
   const [zoom, setZoom] = useState({ s: 1, x: 0, y: 0 });
@@ -115,7 +116,7 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
           <Icon name="back" />
         </button>
         <span className="viewer-count">
-          {index + 1} / {items.length}
+          {(index + 1).toLocaleString()} / {Math.max(total || 0, items.length).toLocaleString()}
         </span>
         <div className="viewer-actions">
           {item.kind === 'photo' && d?.faces?.length > 0 && (
@@ -129,6 +130,11 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
           <button className={`iconbtn light ${info ? 'on' : ''}`} onClick={() => setInfo((v) => !v)} aria-label="Info" title="Info (i)">
             <Icon name="info" />
           </button>
+          {onBanner && item.hasThumb && (
+            <button className="iconbtn light" onClick={() => onBanner(item.id)} aria-label="Use as trip banner" title="Use as trip banner">
+              <Icon name="star" />
+            </button>
+          )}
           {d?.canDelete && (
             <button className="iconbtn light" onClick={del} aria-label="Delete" title="Delete">
               <Icon name="trash" />
@@ -184,8 +190,8 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
                     key={f.id}
                     to={f.personId ? `/t/${tripId}/people/${f.personId}` : '#'}
                     className="facebox"
+                    replace // takes the photo's place in history, so back returns to the gallery
                     style={{ left: `${f.x * 100}%`, top: `${f.y * 100}%`, width: `${f.w * 100}%`, height: `${f.h * 100}%` }}
-                    onClick={onClose}
                   >
                     <span>{f.personName || 'Unnamed'}</span>
                   </Link>
@@ -254,7 +260,7 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, trip
                             {f.personName || 'Unnamed'} · {duration(f.startMs / 1000)}
                           </button>
                         ) : f.personId ? (
-                          <Link key={f.id} className="chip" to={`/t/${tripId}/people/${f.personId}`} onClick={onClose}>
+                          <Link key={f.id} className="chip" to={`/t/${tripId}/people/${f.personId}`} replace>
                             {f.personName || 'Unnamed'}
                           </Link>
                         ) : null,

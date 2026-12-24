@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, downloadZip, thumbUrl } from '../api.js';
+import { api, downloadZip, faceUrl, thumbUrl } from '../api.js';
 import Gallery from '../components/Gallery.jsx';
-import { Empty, FaceThumb, Icon, Modal, Spinner, useToast } from '../components/ui.jsx';
+import { Empty, FaceThumb, Icon, Modal, Spinner, useBackToClose, useToast } from '../components/ui.jsx';
 import { plural } from '../lib/format.js';
 import { FaceSwitch } from './TripMembers.jsx';
 
@@ -17,6 +17,7 @@ export function PeopleTab({ trip, role, me }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [picked, setPicked] = useState(null); // ids ticked for deletion; null when not selecting
+  useBackToClose(() => setPicked(null), Boolean(picked));
   if (!trip.facesOn)
     return trip.isOwner ? (
       <FaceSwitch trip={trip} />
@@ -72,7 +73,7 @@ export function PeopleTab({ trip, role, me }) {
       )}
 
       {canDelete && people.length > 0 && (
-        <div className="gallery-tools">
+        <div className="gallery-tools people-tools">
           <span />
           <button className={`btn btn-sm ${picked ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setPicked(picked ? null : new Set())}>
             <Icon name="select" size={16} /> {picked ? 'Done' : 'Select'}
@@ -85,24 +86,32 @@ export function PeopleTab({ trip, role, me }) {
         </Empty>
       ) : (
         <div className="people-grid">
-          {people.map((p) =>
-            picked ? (
-              <button key={p.id} className={`person ${picked.has(p.id) ? 'selected' : ''}`} aria-pressed={picked.has(p.id)} onClick={() => toggle(p.id)}>
-                <FaceThumb faceId={p.coverFaceId} size={148} name={p.name} />
+          {people.map((p) => (
+            <Link
+              key={p.id}
+              to={`/t/${trip.id}/people/${p.id}`}
+              className={`person ${picked?.has(p.id) ? 'selected' : ''}`}
+              {...(picked && {
+                role: 'button',
+                'aria-pressed': picked.has(p.id),
+                onClick: (e) => {
+                  e.preventDefault();
+                  toggle(p.id);
+                },
+              })}
+            >
+              <FaceThumb faceId={p.coverFaceId} size={148} name={p.name} />
+              {picked && (
                 <span className="tile-check" aria-hidden="true">
                   {picked.has(p.id) && <Icon name="check" size={14} strokeWidth={3} />}
                 </span>
-                <span className="person-name">{p.isMe ? `${p.name || 'Me'} (me)` : p.name || <span className="muted">Unnamed</span>}</span>
-                <span className="muted small">{plural(p.count, 'photo')}</span>
-              </button>
-            ) : (
-              <Link key={p.id} to={`/t/${trip.id}/people/${p.id}`} className="person">
-                <FaceThumb faceId={p.coverFaceId} size={148} name={p.name} />
-                <span className="person-name">{p.isMe ? `${p.name || 'Me'} (me)` : p.name || <span className="add-name">Add name</span>}</span>
-                <span className="muted small">{plural(p.count, 'photo')}</span>
-              </Link>
-            ),
-          )}
+              )}
+              <span className="person-name">
+                {p.isMe ? `${p.name || 'Me'} (me)` : p.name || (picked ? <span className="muted">Unnamed</span> : <span className="add-name">Add name</span>)}
+              </span>
+              <span className="muted small">{plural(p.count, 'photo')}</span>
+            </Link>
+          ))}
         </div>
       )}
       {picked && (
@@ -162,6 +171,7 @@ export function PersonView({ trip, role, userId, me }) {
   const [fixing, setFixing] = useState(false);
   const [merging, setMerging] = useState(false);
   const [moving, setMoving] = useState(null);
+  const [choosing, setChoosing] = useState(false);
   const q = useQuery({ queryKey: ['person', personId], queryFn: () => api.get(`/api/people/${personId}`), retry: false });
   const canEdit = role !== 'viewer' && !trip.archived;
 
@@ -198,7 +208,16 @@ export function PersonView({ trip, role, userId, me }) {
         <Icon name="back" size={16} /> People
       </Link>
       <div className="person-head">
-        <FaceThumb faceId={cover} size={132} />
+        {trip.archived || !cover ? (
+          <FaceThumb key={cover} faceId={cover} size={132} />
+        ) : (
+          <button className="face-edit" onClick={() => setChoosing(true)} aria-label="Change this person's photo" title="Change photo">
+            <FaceThumb key={cover} faceId={cover} size={132} />
+            <span aria-hidden="true">
+              <Icon name="edit" size={17} />
+            </span>
+          </button>
+        )}
         <div className="person-head-main">
           {editingName ? (
             <form
@@ -281,11 +300,6 @@ export function PersonView({ trip, role, userId, me }) {
                   <button className="btn btn-xs btn-ghost" onClick={() => run(() => api.patch(`/api/faces/${f.id}`, { notFace: true }), 'Removed')}>
                     Not a face
                   </button>
-                  {f.id !== cover && (
-                    <button className="btn btn-xs btn-ghost" title="Use as cover" onClick={() => run(() => api.patch(`/api/people/${personId}`, { coverFaceId: f.id }), 'Cover updated')}>
-                      <Icon name="star" size={14} />
-                    </button>
-                  )}
                 </div>
               </div>
             ))}
@@ -293,8 +307,30 @@ export function PersonView({ trip, role, userId, me }) {
         </section>
       )}
 
-      <Gallery tripId={trip.id} role={role} userId={userId} filters={{ person: String(personId) }} archived={trip.archived} emptyTitle="No photos" />
+      <Gallery key={personId} tripId={trip.id} role={role} userId={userId} filters={{ person: String(personId) }} archived={trip.archived} emptyTitle="No photos" />
 
+      {choosing && (
+        <Modal title="Choose a photo" onClose={() => setChoosing(false)} wide>
+          <p className="muted small">Everyone in the trip sees the photo you pick.</p>
+          <div className="pick-grid faces">
+            {p.faces
+              .filter((f) => f.hasThumb)
+              .sort((a, b) => b.score - a.score)
+              .map((f) => (
+                <button
+                  key={f.id}
+                  className={`pick ${f.id === cover ? 'selected' : ''}`}
+                  aria-label="Use this photo"
+                  onClick={async () => {
+                    if (await run(() => api.patch(`/api/people/${personId}`, { coverFaceId: f.id }), 'Photo changed')) setChoosing(false);
+                  }}
+                >
+                  <img src={faceUrl(f.id)} alt="" loading="lazy" />
+                </button>
+              ))}
+          </div>
+        </Modal>
+      )}
       {merging && (
         <PersonPicker
           tripId={trip.id}

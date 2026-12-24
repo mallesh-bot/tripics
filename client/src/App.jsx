@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
+import { useEffect, useLayoutEffect } from 'react';
+import { Link, Navigate, Route, Routes, useLocation, useNavigationType, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api.js';
 import { Avatar, Icon, Spinner } from './components/ui.jsx';
@@ -54,6 +54,12 @@ export default function App() {
   const location = useLocation();
   const qc = useQueryClient();
   const meQ = useMe();
+  const navType = useNavigationType();
+
+  // A new page starts at the top; going back returns to where you were.
+  useLayoutEffect(() => {
+    if (navType !== 'POP') window.scrollTo(0, 0);
+  }, [location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!meQ.data) return;

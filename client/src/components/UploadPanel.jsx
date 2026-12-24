@@ -85,9 +85,14 @@ export default function UploadPanel() {
                   )}
                 </div>
                 {['failed', 'canceled'].includes(i.status) && (
-                  <button className="iconbtn" onClick={() => uploader.retry(i.id)} title="Retry" aria-label={`Retry ${i.name}`}>
-                    <Icon name="refresh" size={18} />
-                  </button>
+                  <>
+                    <button className="iconbtn" onClick={() => uploader.retry(i.id)} title="Retry" aria-label={`Retry ${i.name}`}>
+                      <Icon name="refresh" size={18} />
+                    </button>
+                    <button className="iconbtn" onClick={() => uploader.dismiss(i.id)} title="Remove from this list" aria-label={`Remove ${i.name} from this list`}>
+                      <Icon name="x" size={18} />
+                    </button>
+                  </>
                 )}
                 {i.status === 'duplicate' && dups.length > 1 && (
                   <button className="btn btn-sm btn-ghost" onClick={() => uploader.uploadAgain([i.id])} aria-label={`Upload ${i.name} again`}>

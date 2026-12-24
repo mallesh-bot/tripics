@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, downloadZip, thumbUrl } from '../api.js';
 import { useMe } from '../App.jsx';
 import AlbumIntro from '../components/AlbumIntro.jsx';
-import Gallery from '../components/Gallery.jsx';
-import { FaceThumb, Field, Icon, Menu, Modal, Spinner, useToast } from '../components/ui.jsx';
+import Gallery, { savedScroll } from '../components/Gallery.jsx';
+import { Empty, FaceThumb, Field, Icon, Menu, Modal, Spinner, useToast } from '../components/ui.jsx';
 import { bytes, dateRange, dayLabel, plural } from '../lib/format.js';
 import { filesFromDrop, uploader } from '../lib/uploader.js';
 import { TripForm } from './Trips.jsx';
@@ -85,6 +85,47 @@ function CoverFaces({ tripId }) {
   );
 }
 
+function BannerPicker({ tripId, current, onPick, onClose }) {
+  const [kind, setKind] = useState('photo-horizontal'); // wide photos suit the banner best
+  const q = useInfiniteQuery({
+    queryKey: ['media', tripId, 'banner', kind],
+    queryFn: ({ pageParam }) => api.get(`/api/trips/${tripId}/media?kind=${kind}&limit=60${pageParam ? `&cursor=${pageParam}` : ''}`),
+    initialPageParam: null,
+    getNextPageParam: (last) => last.nextCursor,
+  });
+  const items = q.data?.pages.flatMap((p) => p.items).filter((i) => i.hasThumb) || [];
+  return (
+    <Modal title="Choose a banner" onClose={onClose} wide>
+      <div className="stack">
+        <select className="select" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Which photos">
+          <option value="photo-horizontal">Horizontal photos (fit best)</option>
+          <option value="photo">All photos</option>
+        </select>
+        {q.isLoading ? (
+          <Spinner />
+        ) : q.error && !items.length ? (
+          <p className="error-text">{q.error.message}</p>
+        ) : !items.length ? (
+          <Empty title="No photos here">{kind !== 'photo' && <p>Choose "All photos" above.</p>}</Empty>
+        ) : (
+          <div className="pick-grid">
+            {items.map((i) => (
+              <button key={i.id} className={`pick ${i.id === current ? 'selected' : ''}`} onClick={() => onPick(i.id)} aria-label={`Use the photo from ${i.takenAt || 'this trip'}`}>
+                <img src={thumbUrl(i.id)} alt="" loading="lazy" />
+              </button>
+            ))}
+          </div>
+        )}
+        {q.hasNextPage && (
+          <button className="btn" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>
+            {q.isFetchingNextPage ? 'Loading…' : 'Show more'}
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function PhotosTab({ trip, role, uploaders, userId, onUpload }) {
   const [params, setParams] = useSearchParams();
   const filters = Object.fromEntries(['kind', 'uploader', 'person', 'day'].map((k) => [k, params.get(k) || '']));
@@ -131,8 +172,9 @@ export default function Trip() {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmName, setConfirmName] = useState('');
-  const { pathname } = useLocation();
-  const [opening] = useState(() => /^\/t\/\d+\/?$/.test(pathname)); // only when arriving at the photos, not from a tab
+  const [banner, setBanner] = useState(false);
+  const { pathname, key } = useLocation();
+  const [opening] = useState(() => /^\/t\/\d+\/?$/.test(pathname) && !savedScroll.has(key)); // only when arriving at the photos, not from a tab or by going back
 
   const trip = tripQ.data?.trip;
   const role = trip?.role;
@@ -190,6 +232,7 @@ export default function Trip() {
       qc.invalidateQueries({ queryKey: ['trip', tripId] });
       qc.invalidateQueries({ queryKey: ['trips'] });
       setEditing(false);
+      setBanner(false);
     },
     onError: (e) => toast(e.message, 'error'),
   });
@@ -218,7 +261,7 @@ export default function Trip() {
       await api.del(`/api/trips/${tripId}`, { confirm: confirmName });
       qc.invalidateQueries({ queryKey: ['trips'] });
       toast('Trip deleted. Originals are in the Drive trash.');
-      nav('/');
+      nav('/', { replace: true });
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -255,6 +298,7 @@ export default function Trip() {
               canUpload && { label: 'Upload a folder', icon: 'folder', onClick: () => folderInput.current.click() },
               trip.itemCount > 0 && { label: 'Download whole trip', icon: 'download', onClick: () => downloadZip(tripId, { all: 1 }) },
               role === 'admin' && !trip.archived && { label: 'Edit trip', icon: 'edit', onClick: () => setEditing(true) },
+              role === 'admin' && !trip.archived && trip.itemCount > 0 && { label: 'Change banner', icon: 'photos', onClick: () => setBanner(true) },
               role === 'admin' && !trip.archived && trip.facesOn && { label: 'Re-run face grouping', icon: 'refresh', onClick: recluster },
               role === 'admin' && { label: trip.archived ? 'Unarchive' : 'Archive (read-only)', icon: 'archive', onClick: () => update.mutate({ archived: !trip.archived }) },
               tripQ.data.me.isMember && !trip.isOwner && { label: 'Leave trip', icon: 'logout', onClick: leave },
@@ -299,6 +343,7 @@ export default function Trip() {
           <TripForm initial={trip} onSubmit={(b) => update.mutate(b)} submitLabel="Save" busy={update.isPending} error={update.error?.message} />
         </Modal>
       )}
+      {banner && <BannerPicker tripId={tripId} current={trip.coverMediaId} onClose={() => setBanner(false)} onPick={(id) => update.mutate({ coverMediaId: id }, { onSuccess: () => toast('Banner changed') })} />}
       {deleting && (
         <Modal
           title="Delete trip"

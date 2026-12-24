@@ -101,6 +101,16 @@ export const uploader = {
     if (it.uploadId) api.del(`/api/uploads/${it.uploadId}`).catch(() => {});
   },
 
+  /** Take a failed or canceled file off the list for good. */
+  dismiss(id) {
+    const it = items.get(id);
+    if (!it || !['failed', 'canceled'].includes(it.status)) return;
+    items.delete(id);
+    persist.del(it.key);
+    if (it.uploadId) api.del(`/api/uploads/${it.uploadId}`).catch(() => {});
+    emit();
+  },
+
   clearFinished() {
     for (const [id, it] of items) if (['done', 'duplicate', 'canceled'].includes(it.status)) items.delete(id);
     emit();

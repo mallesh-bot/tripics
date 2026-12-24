@@ -59,8 +59,10 @@ export function createApp() {
   });
   app.use(sessionMiddleware);
   const apiLimit = rateLimiter(config.rateLimit.apiPerMin, 60_000);
+  const imageLimit = rateLimiter(config.rateLimit.imagePerMin, 60_000);
   app.use('/api', (req, res, next) => {
-    if (!apiLimit(req.user ? `u${req.user.id}` : `ip${ipKey(req.ip)}`)) throw new HttpError(429, 'rate_limited', 'Too many requests, slow down a little');
+    const image = req.user && req.method === 'GET' && /^\/(media|faces)\/\d+\/thumb$/.test(req.path);
+    if (!(image ? imageLimit : apiLimit)(req.user ? `u${req.user.id}` : `ip${ipKey(req.ip)}`)) throw new HttpError(429, 'rate_limited', 'Too many requests, slow down a little');
     next();
   });
   app.use(countDownloads);

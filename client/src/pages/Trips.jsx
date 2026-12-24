@@ -77,7 +77,7 @@ export default function Trips() {
     mutationFn: (body) => api.post('/api/trips', body),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['trips'] });
-      nav(`/t/${r.trip.id}`);
+      nav(`/t/${r.trip.id}`, { replace: true }); // in place of the open form
     },
   });
 
@@ -136,7 +136,7 @@ export default function Trips() {
           title={me.driveConnected ? 'New trip' : 'Connect your Google Drive'}
           onClose={() => {
             setCreating(false);
-            setParams({}, { replace: true });
+            if (params.has('new')) setParams({}, { replace: true });
           }}
         >
           {me.driveConnected ? (

@@ -36,7 +36,8 @@ export const config = {
   rateLimit: {
     authPer10Min: num(env.RATE_AUTH_PER_10MIN, 60), // friends on one mobile network can share an address
     apiPerMin: num(env.RATE_API_PER_MIN, 600),
-    ipPerMin: num(env.RATE_IP_PER_MIN, 3000),
+    imagePerMin: num(env.RATE_IMAGE_PER_MIN, 6000), // previews: a fast scroll through a big trip asks for thousands
+    ipPerMin: num(env.RATE_IP_PER_MIN, 15000), // several friends can share one address
   },
   // Per person; the site owner has no daily data limit.
   limits: {

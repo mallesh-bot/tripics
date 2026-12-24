@@ -335,7 +335,7 @@ export default function Settings() {
       {(me.canCreateTrips || me.driveConnected || me.driveNeedsReconnect) && <DriveCard />}
       {me.user.isOwner ? <OwnerPanel /> : <DeleteAccount email={me.user.email} />}
       <p className="muted small center">
-        Tripics · max file size {bytes(me.maxFileBytes)} · {plural(3, 'parallel upload')}
+        Tripics · max file size {bytes(me.maxFileBytes)} · {plural(5, 'parallel upload')}
       </p>
     </div>
   );

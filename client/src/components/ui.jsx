@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { faceUrl } from '../api.js';
 
 const PATHS = {
@@ -76,8 +76,32 @@ export function FaceThumb({ faceId, size = 72, name }) {
   return <img className="face" src={faceUrl(faceId)} alt={name || ''} width={size} height={size} loading="lazy" onError={() => setBroken(true)} style={{ width: size, height: size }} />;
 }
 
+/** While open, the phone's back button closes this layer instead of leaving the page. */
+export function useBackToClose(onClose, open = true) {
+  const latest = useRef(onClose);
+  latest.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    const id = Math.random().toString(36).slice(2);
+    let pushed = false;
+    // Later, so React's double mount in development doesn't add two entries.
+    const timer = setTimeout(() => {
+      history.pushState({ ...history.state, overlay: id }, '');
+      pushed = true;
+    });
+    const onPop = () => pushed && history.state?.overlay !== id && latest.current?.();
+    window.addEventListener('popstate', onPop);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('popstate', onPop);
+      if (pushed && history.state?.overlay === id) history.back(); // closed another way: drop our entry
+    };
+  }, [open]);
+}
+
 export function Modal({ title, onClose, children, footer, wide }) {
   const ref = useRef();
+  useBackToClose(onClose);
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose?.();
     document.addEventListener('keydown', onKey);
@@ -106,7 +130,13 @@ export function Modal({ title, onClose, children, footer, wide }) {
 
 export function Menu({ items, label = 'More', icon = 'more', align = 'right' }) {
   const [open, setOpen] = useState(false);
+  const [side, setSide] = useState(align);
   const ref = useRef();
+  const pop = useRef();
+  useLayoutEffect(() => {
+    if (!open) setSide(align);
+    else if (pop.current.getBoundingClientRect().left < 0) setSide('left'); // no room on that side
+  }, [open, align]);
   useEffect(() => {
     if (!open) return;
     const close = (e) => !ref.current?.contains(e.target) && setOpen(false);
@@ -121,7 +151,7 @@ export function Menu({ items, label = 'More', icon = 'more', align = 'right' }) 
         <Icon name={icon} />
       </button>
       {open && (
-        <div className={`menu-pop menu-${align}`} role="menu">
+        <div className={`menu-pop menu-${side}`} role="menu" ref={pop}>
           {visible.map((it) => (
             <button
               key={it.label}
