@@ -74,6 +74,20 @@ peopleRouter.post('/api/people/:id/merge', async (req, res) => {
   res.json({ ok: true, personId: into.id });
 });
 
+// Take people out of the People tab for good. Only their face data goes; the photos stay.
+peopleRouter.post('/api/trips/:id/people/delete', async (req, res) => {
+  const { trip } = requireTrip(req.user, int(req.params.id), 'admin', { write: true });
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger).slice(0, 1000);
+  let deleted = 0;
+  for (const id of ids) {
+    const person = await faces.getPerson(id);
+    if (person?.trip_id !== trip.id) continue;
+    await faces.deletePerson(id);
+    deleted++;
+  }
+  res.json({ deleted });
+});
+
 // Split: move a face to another person or a new one, or mark it "not a face".
 peopleRouter.patch('/api/faces/:id', async (req, res) => {
   const { face } = await faceWithAccess(req.user, int(req.params.id), 'editor', { write: true });

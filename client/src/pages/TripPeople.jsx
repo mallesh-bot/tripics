@@ -14,6 +14,9 @@ function usePeople(tripId) {
 
 export function PeopleTab({ trip, role, me }) {
   const q = usePeople(trip.id);
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [picked, setPicked] = useState(null); // ids ticked for deletion; null when not selecting
   if (!trip.facesOn)
     return trip.isOwner ? (
       <FaceSwitch trip={trip} />
@@ -25,6 +28,27 @@ export function PeopleTab({ trip, role, me }) {
   if (q.isLoading) return <Spinner />;
   const people = q.data.people;
   const mine = people.find((p) => p.isMe);
+  const canDelete = role === 'admin' && !trip.archived;
+  const toggle = (id) =>
+    setPicked((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  async function deletePicked() {
+    const known = people.filter((p) => picked.has(p.id) && (p.name || p.claimedBy)).map((p) => p.name || p.claimedBy.name);
+    const warning = known.length ? `\n\nThis includes ${known.join(', ')}.` : '';
+    if (!confirm(`Remove ${plural(picked.size, 'person', 'people')}? This can't be undone. All their photos stay in the album.${warning}`)) return;
+    try {
+      const r = await api.post(`/api/trips/${trip.id}/people/delete`, { ids: [...picked] });
+      toast(`Removed ${plural(r.deleted, 'person', 'people')}. Their photos are still in the album.`);
+      setPicked(null);
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    for (const key of ['people', 'media', 'days']) qc.invalidateQueries({ queryKey: [key, trip.id] });
+    qc.invalidateQueries({ queryKey: ['person'] });
+  }
   return (
     <div>
       {mine ? (
@@ -47,19 +71,48 @@ export function PeopleTab({ trip, role, me }) {
         people.length > 0 && <p className="notice">Find yourself below and tap <strong>This is me</strong> to get a one-tap "Photos of me" download.</p>
       )}
 
+      {canDelete && people.length > 0 && (
+        <div className="gallery-tools">
+          <span />
+          <button className={`btn btn-sm ${picked ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setPicked(picked ? null : new Set())}>
+            <Icon name="select" size={16} /> {picked ? 'Done' : 'Select'}
+          </button>
+        </div>
+      )}
       {!people.length ? (
         <Empty icon="people" title="No people yet">
           <p>Faces are found on the server after upload. A person appears here once they are in at least two photos or videos.</p>
         </Empty>
       ) : (
         <div className="people-grid">
-          {people.map((p) => (
-            <Link key={p.id} to={`/t/${trip.id}/people/${p.id}`} className="person">
-              <FaceThumb faceId={p.coverFaceId} size={148} name={p.name} />
-              <span className="person-name">{p.isMe ? `${p.name || 'Me'} (me)` : p.name || <span className="add-name">Add name</span>}</span>
-              <span className="muted small">{plural(p.count, 'photo')}</span>
-            </Link>
-          ))}
+          {people.map((p) =>
+            picked ? (
+              <button key={p.id} className={`person ${picked.has(p.id) ? 'selected' : ''}`} aria-pressed={picked.has(p.id)} onClick={() => toggle(p.id)}>
+                <FaceThumb faceId={p.coverFaceId} size={148} name={p.name} />
+                <span className="tile-check" aria-hidden="true">
+                  {picked.has(p.id) && <Icon name="check" size={14} strokeWidth={3} />}
+                </span>
+                <span className="person-name">{p.isMe ? `${p.name || 'Me'} (me)` : p.name || <span className="muted">Unnamed</span>}</span>
+                <span className="muted small">{plural(p.count, 'photo')}</span>
+              </button>
+            ) : (
+              <Link key={p.id} to={`/t/${trip.id}/people/${p.id}`} className="person">
+                <FaceThumb faceId={p.coverFaceId} size={148} name={p.name} />
+                <span className="person-name">{p.isMe ? `${p.name || 'Me'} (me)` : p.name || <span className="add-name">Add name</span>}</span>
+                <span className="muted small">{plural(p.count, 'photo')}</span>
+              </Link>
+            ),
+          )}
+        </div>
+      )}
+      {picked && (
+        <div className="selbar">
+          <span>{picked.size ? `${picked.size} selected` : 'Tap people to remove'}</span>
+          <div className="selbar-actions">
+            <button className="btn btn-sm btn-danger" disabled={!picked.size} onClick={deletePicked}>
+              <Icon name="trash" size={16} /> Remove
+            </button>
+          </div>
         </div>
       )}
       {role === 'admin' && <p className="muted small center">Grouping looks off? Use “Re-run face grouping” from the trip menu. Your manual fixes are kept.</p>}

@@ -502,6 +502,31 @@ describe('faces and people', () => {
     assert.equal((await editor.get(`/api/people/${ids.p1}`)).data.name, 'Rahul');
   });
 
+  test('admins remove people from the People tab; the photos stay and they do not come back', async () => {
+    const before = (await editor.get(`/api/people/${ids.p1}`)).data.faces.length;
+    const a = await upload(editor, await makeJpeg(14), 's1.jpg');
+    const b = await upload(editor, await makeJpeg(15), 's2.jpg');
+    for (const [i, u] of [a, b].entries()) {
+      await waitReady(editor, u.data.mediaId);
+      await index(u.data.mediaId, [face(0.6, 9, i)]);
+    }
+    await owner.post(`/api/trips/${tripId}/recluster`);
+    const list = async () => (await owner.get(`/api/trips/${tripId}/people`)).data.people.map((p) => p.id);
+    const stranger = (await list()).find((id) => id !== ids.p1);
+    assert.ok(stranger);
+    const path = `/api/trips/${tripId}/people/delete`;
+    assert.equal((await editor.post(path, { ids: [stranger] })).status, 403);
+    assert.equal((await outsider.post(path, { ids: [stranger] })).status, 404);
+    assert.equal((await owner.post(path, { ids: [stranger, 999999, 'x'] })).data.deleted, 1);
+    await owner.post(`/api/trips/${tripId}/recluster`);
+    assert.deepEqual(await list(), [ids.p1]);
+    assert.equal((await owner.get(`/api/people/${ids.p1}`)).data.faces.length, before, 'other people are untouched');
+    for (const u of [a, b]) {
+      assert.equal((await owner.get(`/api/media/${u.data.mediaId}`)).status, 200);
+      assert.equal((await editor.del(`/api/media/${u.data.mediaId}`)).status, 200);
+    }
+  });
+
   test('FACE-6 opt-out deletes the claimed person and descriptors', async () => {
     const r = await viewer.patch(`/api/trips/${tripId}/me`, { faceOptOut: true });
     assert.equal(r.status, 200);

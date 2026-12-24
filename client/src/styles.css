@@ -374,9 +374,12 @@ video.viewer-media { width: 100%; height: 100%; max-height: calc(100vh - 60px); 
 .face-empty { display: grid; place-items: center; color: var(--muted); }
 .people-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 38px 18px; padding: 12px 0 30px; }
 .people-grid.compact { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); max-height: 60vh; overflow-y: auto; }
-.person { display: grid; justify-items: center; gap: 3px; text-align: center; color: var(--text); background: none; border: 0; padding: 4px; cursor: pointer; }
+.person { position: relative; display: grid; justify-items: center; gap: 3px; text-align: center; color: var(--text); background: none; border: 0; padding: 4px; cursor: pointer; }
 .person:hover { text-decoration: none; }
 .person .face { transition: transform 0.45s var(--ease); margin-bottom: 8px; }
+.person .tile-check { left: calc(50% - 70px); }
+.person.selected .tile-check { background: var(--accent); border-color: var(--accent); }
+.person.selected .face { opacity: 0.45; }
 .person:hover .face { transform: scale(1.05) rotate(-2deg); }
 .person-name { font: 400 1.75rem/1.1 var(--display); letter-spacing: -0.015em; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact .person-name { font: 700 0.95rem/1.3 'Manrope Variable', sans-serif; letter-spacing: 0; }
