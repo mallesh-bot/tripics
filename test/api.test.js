@@ -32,7 +32,7 @@ const { addFaces } = await import('../server/faces.js');
 const { closeFaceDb } = await import('../server/faceDb.js');
 const { q } = await import('../server/db.js');
 const { addUsage, fairQueue, ipKey } = await import('../server/limits.js');
-const { rateLimiter } = await import('../server/util.js');
+const { dateFromName, rateLimiter } = await import('../server/util.js');
 const { safeReturn } = await import('../server/auth.js');
 const { config } = await import('../server/config.js');
 const { existsSync, readdirSync } = await import('node:fs');
@@ -356,6 +356,12 @@ describe('uploads, gallery, downloads', () => {
     assert.equal(f.data.items.length, 0);
     const d = await viewer.get(`/api/trips/${tripId}/days`);
     assert.equal(d.data.total, 2);
+    const byShape = async (kind) => (await viewer.get(`/api/trips/${tripId}/media?kind=${kind}`)).data.items.map((i) => i.id);
+    q('UPDATE media SET width = 30, height = 40 WHERE id = ?').run(ids.m1);
+    assert.deepEqual(await byShape('photo-vertical'), [ids.m1]);
+    assert.deepEqual(await byShape('photo-horizontal'), [ids.m2]);
+    assert.deepEqual(await byShape('video-vertical'), []);
+    assert.equal((await byShape('photo')).length, 2);
     const p = await viewer.get(`/api/trips/${tripId}/media?limit=1`);
     assert.ok(p.data.nextCursor);
     const p2 = await viewer.get(`/api/trips/${tripId}/media?limit=1&cursor=${p.data.nextCursor}`);
@@ -716,4 +722,11 @@ describe('deletes and admin', () => {
     assert.equal((await outsider.post('/api/auth/logout')).status, 200);
     assert.equal((await outsider.get('/api/me')).status, 401);
   });
+});
+
+test('a date in the file name is used, other numbers are not', () => {
+  assert.equal(dateFromName('VID_20261026_134643366.mp4'), '2026-10-26T13:46:43');
+  assert.equal(dateFromName('IMG-20261027-WA0016.jpg'), '2026-10-27T12:00:00');
+  assert.equal(dateFromName('Screenshot_2026-10-25-08-30-16.png'), '2026-10-25T08:30:16');
+  for (const n of ['Snapchat-2026102514.jpg', 'IMG_1225.JPG', '20261340.jpg', '20260230.jpg', '20990101.jpg']) assert.equal(dateFromName(n), null);
 });

@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../api.js';
 import { Spinner, useMediaQuery } from '../components/ui.jsx';
 import { JOURNEY, startDoor } from '../landing/door.js';
+import { dotScreens, startDots } from '../landing/dots.js';
 
 export function GoogleButton({ returnTo = '/' }) {
   return (
@@ -81,32 +82,61 @@ function LandingTop({ children }) {
   );
 }
 
-function About() {
+const STORY = [
+  { scene: 'text:How to/use it', kind: 'words', title: 'How to use it', body: <p>Four steps, from the trip to the album.</p> },
+  { scene: 'door', title: 'Sign in', body: <p>Use your Google account. There is nothing to install and no new password to remember.</p> },
+  { scene: 'plane', title: 'Start a trip', body: <p>Connect your Google Drive, name the trip, and send your friends the invite link.</p> },
+  { scene: 'photos', title: 'Everyone adds theirs', body: <p>Add photos and videos from a phone or a computer. If the connection drops, the upload carries on from where it stopped.</p> },
+  { scene: 'face', title: 'Find yourself, keep them all', body: <p>Look through the trip by person or by day, then download the originals.</p> },
+  {
+    scene: 'album',
+    title: 'One private album for the whole trip.',
+    body: <p>After a trip, the photos end up scattered across everyone's phones. Tripics puts them back together: one album, everyone adds theirs, and everyone can keep them all.</p>,
+  },
+  {
+    scene: 'lock',
+    title: 'Yours, and only yours.',
+    body: (
+      <ul>
+        <li>
+          <strong>Full quality.</strong> Photos and videos stay exactly as they were taken.
+        </li>
+        <li>
+          <strong>Finds your face.</strong> Trips can group photos by who is in them.
+        </li>
+        <li>
+          <strong>Only your friends.</strong> People join with an invite link, and the originals stay in the trip owner's own Google Drive.
+        </li>
+      </ul>
+    ),
+  },
+];
+
+/** How to use it, then About: told by dots that rearrange as you scroll, or as plain text when they cannot. */
+function Story({ calm }) {
+  const root = useRef();
+  const [still, setStill] = useState(calm);
+  useEffect(() => (still ? undefined : startDots(root.current, { onFail: () => setStill(true) })), [still]);
   return (
-    <section className="about">
-      <h2>One private album for the whole trip.</h2>
-      <p className="about-lead">
-        After a trip, the photos end up scattered across everyone's phones. Tripics puts them back together: one album, everyone adds theirs, and everyone can keep them all.
-      </p>
-      <div className="about-facts">
-        <div>
-          <h3>Full quality</h3>
-          <p>Photos and videos stay exactly as they were taken. What you download is the original.</p>
-        </div>
-        <div>
-          <h3>Finds your face</h3>
-          <p>Trips can group photos by who's in them, so you can go straight to the ones with you.</p>
-        </div>
-        <div>
-          <h3>Only your friends</h3>
-          <p>People join with an invite link. The originals stay in the trip owner's own Google Drive.</p>
+    <>
+      <div className={`story ${still ? 'still' : ''}`} ref={root} style={{ '--screens': dotScreens(STORY.length) }}>
+        <div className="story-stage" data-dots="stage">
+          {!still && <div className="story-dawn" data-dots="dawn" />}
+          {!still && <canvas aria-hidden="true" />}
+          {STORY.map(({ scene, kind, title, body }) => (
+            <section key={scene} data-scene={scene} className={kind || ''}>
+              <h2>{title}</h2>
+              {body}
+            </section>
+          ))}
         </div>
       </div>
-      <footer>
+      <footer className="landing-footer">
         <span className="landing-logo">tripics</span>
         <Link to="/privacy">Privacy</Link>
+        <span>Made by Mallesh</span>
       </footer>
-    </section>
+    </>
   );
 }
 
@@ -167,7 +197,7 @@ function DoorPage({ tall, error, returnTo, onFail }) {
           </main>
         </div>
       </div>
-      <About />
+      <Story />
     </>
   );
 }
@@ -189,7 +219,7 @@ export default function Login() {
         <SignIn returnTo={returnTo} />
         <p className="landing-fine">Every album is invite only. Signing in shares just your name, email and profile photo.</p>
       </Landing>
-      <About />
+      <Story calm={calm} />
     </>
   );
 }

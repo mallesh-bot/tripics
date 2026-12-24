@@ -11,7 +11,7 @@ import { deletePhotoFaces, getFace, getPerson, mediaIdsForPerson, photoFaceList 
 import { addUsage, atOnce, checkUsage } from '../limits.js';
 import { enqueue, playbackPath } from '../processing.js';
 import { storageConnected, storageFor, tripStorage } from '../storage/index.js';
-import { bad, contentDisposition, forbidden, HttpError, int, notFound, randomToken, safeName } from '../util.js';
+import { bad, contentDisposition, dateFromName, forbidden, HttpError, int, notFound, randomToken, safeName } from '../util.js';
 
 export const mediaRouter = Router();
 
@@ -94,10 +94,10 @@ mediaRouter.post('/api/trips/:id/uploads', async (req, res) => {
   if (unfinished >= config.limits.openUploads) throw new HttpError(429, 'rate_limited', 'You have too many unfinished uploads. Let some finish first.');
   await checkDisk(size);
 
-  // Fallback capture time: file modified time, in the uploader's local clock.
-  let takenAt = null;
+  // Fallback capture time: the date in the file name, else file modified time in the uploader's local clock.
+  let takenAt = dateFromName(name);
   const lm = Number(b.lastModified);
-  if (Number.isFinite(lm) && lm > 0) {
+  if (!takenAt && Number.isFinite(lm) && lm > 0) {
     const off = Number(b.tzOffset) || 0;
     takenAt = new Date(lm - off * 60000).toISOString().slice(0, 19);
   }
@@ -210,9 +210,13 @@ async function filters(req, tripId) {
     where.push('m.uploader_id = ?');
     args.push(Number(uploader));
   }
-  if (kind === 'photo' || kind === 'video') {
+  // photo, video, or with a shape: photo-vertical, video-horizontal...
+  const [type, shape] = String(kind || '').split('-');
+  if (type === 'photo' || type === 'video') {
     where.push('m.kind = ?');
-    args.push(kind);
+    args.push(type);
+    if (shape === 'vertical') where.push('m.height > m.width');
+    if (shape === 'horizontal') where.push('m.width > m.height');
   }
   if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
     where.push('substr(m.sort_at, 1, 10) = ?');

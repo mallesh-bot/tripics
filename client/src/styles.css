@@ -210,14 +210,29 @@ textarea.input { resize: vertical; }
 .door-end { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 18svh 20px 0; text-align: center; opacity: 0; visibility: hidden; }
 .door-end h2 { margin: 0; max-width: 9em; font-size: clamp(54px, 7.4vw, 118px); letter-spacing: -0.04em; }
 .door-end p { margin: 0; max-width: 30em; }
-.about { max-width: 1360px; margin: auto; padding: clamp(80px, 13vh, 150px) clamp(20px, 4vw, 60px) 60px; }
-.about h2 { max-width: 11em; margin: 0; font-size: clamp(46px, 6.4vw, 100px); letter-spacing: -0.04em; }
-.about p { margin: 0; color: var(--muted); }
-.about .about-lead { max-width: 34em; margin: 26px 0 70px; font-size: 20px; }
-.about-facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; }
-.about-facts > div { border-top: 1px solid var(--line); padding-top: 22px; }
-.about h3 { margin: 0 0 12px; font-size: 36px; }
-.about footer { display: flex; align-items: center; justify-content: space-between; margin-top: 90px; }
+/* How to use it and About (landing/dots.js moves the dots, the sunrise and the text) */
+.story { position: relative; z-index: 1; height: calc(var(--screens) * 100lvh); font-size: 19px; line-height: 1.55; }
+.story::before { content: ''; position: absolute; left: 0; right: 0; bottom: calc(100% - 1px); height: 24lvh; background: linear-gradient(transparent, #0a1220 98%); pointer-events: none; }
+.story-stage { position: sticky; top: 0; height: 100lvh; overflow: hidden; background: linear-gradient(#b9defb, #e4f2fb 48%, var(--bg)); }
+.story-dawn { position: absolute; inset: 0 0 auto; height: 200%; background: linear-gradient(#0a1220, #27305f 18%, #7d4a86 34%, #e8708a 48%, #ffab6b 62%, #ffdf9e 76%, rgb(255 240 205 / 0.6) 88%, rgb(228 242 251 / 0)); }
+.story canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.story [data-scene] { position: absolute; left: clamp(20px, 6vw, 110px); top: 50%; width: min(38vw, 560px); opacity: 0; transform: translateY(calc(-50% + var(--shift, 0px))); }
+.story h2 { margin: 0; font-size: clamp(48px, 5.6vw, 92px); line-height: 0.94; letter-spacing: -0.035em; }
+.story p { margin: 22px 0 0; max-width: 27em; }
+.story ul { display: grid; gap: 16px; margin: 26px 0 0; padding: 0; list-style: none; }
+.story li strong { display: block; font: 400 30px/1.1 'Instrument Serif', serif; }
+/* the dots write these words themselves */
+.story .words { left: 20px; right: 20px; top: calc(42% + var(--half, 0px) + 34px); width: auto; text-align: center; transform: translateY(var(--shift, 0px)); }
+.story:not(.still) .words h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.story .words p { margin: 0 auto; }
+.story.still { height: auto; }
+.story.still::before { display: none; }
+.story.still .story-stage { position: static; height: auto; display: grid; gap: 80px; padding: 110px clamp(20px, 6vw, 110px) 90px; }
+.story.still [data-scene] { position: static; width: auto; max-width: 780px; opacity: 1; transform: none; text-align: left; }
+.story.still .words p { margin: 22px 0 0; }
+.landing-footer { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px clamp(20px, 4vw, 60px) calc(18px + env(safe-area-inset-bottom)); background: var(--bg); color: var(--muted); font-size: 14px; }
+.landing-footer .landing-logo { color: var(--text); font-size: 26px; }
+.landing-footer a { padding: 12px 0; color: inherit; }
 @media (max-aspect-ratio: 4/5) {
   .door-copy { top: 12.5%; width: auto; right: 20px; }
   .door-copy h1 { font-size: clamp(56px, 17.5vw, 110px); }
@@ -225,7 +240,15 @@ textarea.input { resize: vertical; }
   .door-caption { width: auto; right: 20px; top: auto; bottom: calc(6% + 100lvh - 100svh); text-align: center; font-size: 42px; }
   .door-end { padding-top: 16svh; }
 }
-@media (max-width: 700px) { .about-facts { grid-template-columns: 1fr; gap: 32px; } .about .about-lead { margin-bottom: 46px; font-size: 18px; } }
+@media (max-aspect-ratio: 4/5) {
+  .story { font-size: 17px; line-height: 1.5; }
+  .story [data-scene] { left: 22px; right: 22px; top: 53%; width: auto; transform: translateY(var(--shift, 0px)); }
+  .story h2 { font-size: clamp(42px, 12vw, 84px); }
+  .story p, .story ul { margin-top: 16px; }
+  .story ul { gap: 10px; font-size: 15.5px; line-height: 1.4; }
+  .story li strong { font-size: 23px; }
+  .story .words { left: 22px; right: 22px; top: calc(42% + var(--half, 0px) + 24px); }
+}
 .devlogin { display: grid; gap: 8px; text-align: left; }
 .privacy-note { text-align: left; background: var(--surface-2); border-radius: 12px; padding: 12px 14px; font-size: 0.85rem; color: var(--muted); }
 .privacy-note strong { color: var(--text); }

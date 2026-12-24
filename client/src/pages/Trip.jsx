@@ -25,8 +25,12 @@ function Filters({ tripId, uploaders, value, onChange }) {
     <div className="filters">
       <select className="select" value={value.kind || ''} onChange={set('kind')} aria-label="Media type">
         <option value="">Photos &amp; videos</option>
-        <option value="photo">Photos</option>
-        <option value="video">Videos</option>
+        <option value="photo">All photos</option>
+        <option value="photo-vertical">Vertical photos</option>
+        <option value="photo-horizontal">Horizontal photos</option>
+        <option value="video">All videos</option>
+        <option value="video-vertical">Vertical videos</option>
+        <option value="video-horizontal">Horizontal videos</option>
       </select>
       <select className="select" value={value.uploader || ''} onChange={set('uploader')} aria-label="Uploader">
         <option value="">Everyone</option>

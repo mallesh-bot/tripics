@@ -85,6 +85,16 @@ export function naiveLocal(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/** The date in names like VID_20261026_134643366.mp4 or IMG-20261027-WA0016.jpg (no time: noon). */
+export function dateFromName(name) {
+  const m = /(?<!\d)(20\d\d)[-_.]?(\d\d)[-_.]?(\d\d)(?:[-_ T]([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)|(?!\d))/.exec(name);
+  if (!m) return null;
+  const day = `${m[1]}-${m[2]}-${m[3]}`;
+  const d = new Date(`${day}T00:00:00Z`);
+  if (isNaN(d) || d.toISOString().slice(0, 10) !== day || d > Date.now() + 86400_000) return null;
+  return `${day}T${m[4] ? `${m[4]}:${m[5]}:${m[6]}` : '12:00:00'}`;
+}
+
 export function safeName(s, max = 80) {
   return String(s).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, max) || 'file';
 }
