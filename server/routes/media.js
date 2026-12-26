@@ -205,7 +205,11 @@ mediaRouter.delete('/api/uploads/:uploadId', async (req, res) => {
 async function filters(req, tripId) {
   const where = ['m.trip_id = ?', "m.status IN ('ready','processing')"];
   const args = [tripId];
-  const { uploader, person, kind, day, ids } = req.query;
+  const { uploader, person, kind, day, ids, liked } = req.query;
+  if (liked) {
+    where.push('m.id IN (SELECT media_id FROM likes WHERE user_id = ?)');
+    args.push(req.user.id);
+  }
   if (uploader) {
     where.push('m.uploader_id = ?');
     args.push(Number(uploader));
@@ -240,19 +244,19 @@ mediaRouter.get('/api/trips/:id/media', async (req, res) => {
     where.push('(m.sort_at < ? OR (m.sort_at = ? AND m.id < ?))');
     args.push(s, s, Number(id));
   }
-  const rows = q(`SELECT m.* FROM media m WHERE ${where.join(' AND ')} ORDER BY m.sort_at DESC, m.id DESC LIMIT ?`).all(...args, limit + 1);
+  const rows = q(`SELECT m.*, EXISTS (SELECT 1 FROM likes WHERE media_id = m.id AND user_id = ?) liked FROM media m WHERE ${where.join(' AND ')} ORDER BY m.sort_at DESC, m.id DESC LIMIT ?`).all(req.user.id, ...args, limit + 1);
   const more = rows.length > limit;
   const items = rows.slice(0, limit);
   const last = items.at(-1);
   res.json({
-    items: items.map(mediaJson),
+    items: items.map((m) => ({ ...mediaJson(m), liked: Boolean(m.liked) })),
     nextCursor: more ? Buffer.from(`${last.sort_at}|${last.id}`).toString('base64url') : null,
   });
 });
 
 mediaRouter.get('/api/trips/:id/days', async (req, res) => {
   const { trip } = requireTrip(req.user, int(req.params.id));
-  const { where, args } = await filters({ query: { ...req.query, day: undefined } }, trip.id);
+  const { where, args } = await filters({ user: req.user, query: { ...req.query, day: undefined } }, trip.id);
   const days = q(`SELECT substr(m.sort_at, 1, 10) day, COUNT(*) n FROM media m WHERE ${where.join(' AND ')} GROUP BY day ORDER BY day DESC`).all(...args);
   res.json({ days, total: days.reduce((s, d) => s + d.n, 0) });
 });
@@ -275,6 +279,18 @@ mediaRouter.get('/api/media/:id', async (req, res) => {
     faces,
     canDelete: role === 'admin' || (atLeast(role, 'editor') && media.uploader_id === req.user.id),
   });
+});
+
+// Likes are private to each person, so viewers can like too, also in an archived trip.
+mediaRouter.post('/api/media/:id/like', (req, res) => {
+  const { media } = mediaWithAccess(req.user, int(req.params.id));
+  q('INSERT OR IGNORE INTO likes (user_id, media_id) VALUES (?, ?)').run(req.user.id, media.id);
+  res.json({ ok: true });
+});
+mediaRouter.delete('/api/media/:id/like', (req, res) => {
+  const { media } = mediaWithAccess(req.user, int(req.params.id));
+  q('DELETE FROM likes WHERE user_id = ? AND media_id = ?').run(req.user.id, media.id);
+  res.json({ ok: true });
 });
 
 async function deleteMedia(media) {
@@ -389,7 +405,8 @@ async function zipHandler(req, res) {
     rows = q(`${base} AND id IN (SELECT value FROM json_each(?)) ORDER BY sort_at`).all(trip.id, JSON.stringify(await mediaIdsForPerson(pid)));
     label = p.me ? 'Photos of me' : person.name || `Person ${pid}`;
   } else if (p.day && /^\d{4}-\d{2}-\d{2}$/.test(p.day)) {
-    rows = q(`${base} AND substr(sort_at, 1, 10) = ? ORDER BY sort_at`).all(trip.id, p.day);
+    const { where, args } = await filters({ user: req.user, query: p }, trip.id); // only what the gallery is showing
+    rows = q(`SELECT m.* FROM media m WHERE ${where.join(' AND ')} AND m.status = 'ready' AND m.drive_file_id IS NOT NULL ORDER BY m.sort_at`).all(...args);
     label = p.day;
   } else if (p.all) {
     rows = q(`${base} ORDER BY sort_at`).all(trip.id);

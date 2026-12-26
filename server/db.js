@@ -200,6 +200,15 @@ const migrations = [
     PRIMARY KEY (user_id, day)
   );
   `,
+  // Each person's own liked photos and videos.
+  `
+  CREATE TABLE likes (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, media_id)
+  );
+  CREATE INDEX likes_media ON likes(media_id);
+  `,
 ];
 
 let depth = 0;

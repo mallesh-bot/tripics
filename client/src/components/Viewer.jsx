@@ -5,7 +5,7 @@ import { api, originalUrl, playUrl, thumbUrl } from '../api.js';
 import { bytes, dateTime, duration } from '../lib/format.js';
 import { Avatar, Icon, Spinner, useBackToClose, useToast } from './ui.jsx';
 
-export default function Viewer({ items, index, onIndex, onClose, onDeleted, onBanner, tripId, total, startAt }) {
+export default function Viewer({ items, index, onIndex, onClose, onDeleted, onBanner, onLike, tripId, total, startAt }) {
   const item = items[index];
   const toast = useToast();
   useBackToClose(onClose);
@@ -119,6 +119,9 @@ export default function Viewer({ items, index, onIndex, onClose, onDeleted, onBa
           {(index + 1).toLocaleString()} / {Math.max(total || 0, items.length).toLocaleString()}
         </span>
         <div className="viewer-actions">
+          <button className="iconbtn light" onClick={() => onLike(item)} aria-label="Like" aria-pressed={item.liked} title={item.liked ? 'Remove from your liked photos' : 'Like'}>
+            <Icon name="heart" className={item.liked ? 'liked' : ''} />
+          </button>
           {item.kind === 'photo' && d?.faces?.length > 0 && (
             <button className={`iconbtn light ${showFaces ? 'on' : ''}`} onClick={() => setShowFaces((v) => !v)} aria-label="Show faces" title="Show faces">
               <Icon name="people" />

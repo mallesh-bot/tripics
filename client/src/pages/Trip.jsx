@@ -23,6 +23,9 @@ function Filters({ tripId, uploaders, value, onChange }) {
   const active = Object.values(value).some(Boolean);
   return (
     <div className="filters">
+      <button className={`btn liked-filter ${value.liked ? 'on' : ''}`} aria-pressed={Boolean(value.liked)} onClick={() => onChange({ ...value, liked: value.liked ? '' : '1' })}>
+        <Icon name="heart" size={17} className="liked" /> Liked
+      </button>
       <select className="select" value={value.kind || ''} onChange={set('kind')} aria-label="Media type">
         <option value="">Photos &amp; videos</option>
         <option value="photo">All photos</option>
@@ -128,7 +131,7 @@ function BannerPicker({ tripId, current, onPick, onClose }) {
 
 function PhotosTab({ trip, role, uploaders, userId, onUpload }) {
   const [params, setParams] = useSearchParams();
-  const filters = Object.fromEntries(['kind', 'uploader', 'person', 'day'].map((k) => [k, params.get(k) || '']));
+  const filters = Object.fromEntries(['liked', 'kind', 'uploader', 'person', 'day'].map((k) => [k, params.get(k) || '']));
   const canUpload = role !== 'viewer' && !trip.archived;
   return (
     <>
@@ -139,9 +142,11 @@ function PhotosTab({ trip, role, uploaders, userId, onUpload }) {
         userId={userId}
         filters={filters}
         archived={trip.archived}
-        emptyTitle={Object.values(filters).some(Boolean) ? 'Nothing matches these filters' : 'No photos yet'}
+        emptyTitle={filters.liked ? 'No liked photos here yet' : Object.values(filters).some(Boolean) ? 'Nothing matches these filters' : 'No photos yet'}
         emptyBody={
-          !Object.values(filters).some(Boolean) &&
+          filters.liked ? (
+            <p>Open a photo or video and tap the heart. Only you can see what you liked.</p>
+          ) : !Object.values(filters).some(Boolean) &&
           (canUpload ? (
             <>
               <p>Drop photos and videos here, or pick them from your phone. They're stored in full original quality.</p>

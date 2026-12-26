@@ -46,7 +46,7 @@ accountRouter.delete('/api/me', async (req, res) => {
   const token = driveRow(user.id)?.refresh_token_enc;
   if (token && storageKind === 'drive') await new OAuth2Client().revokeToken(decrypt(token)).catch(() => {});
   tx(() => {
-    for (const table of ['sessions', 'members', 'drives', 'usage']) q(`DELETE FROM ${table} WHERE user_id = ?`).run(user.id);
+    for (const table of ['sessions', 'members', 'drives', 'usage', 'likes']) q(`DELETE FROM ${table} WHERE user_id = ?`).run(user.id);
     q('DELETE FROM invites WHERE email = ?').run(user.email);
     // The row stays, emptied: photos they added to friends' trips still need an uploader.
     q("UPDATE users SET google_sub = 'deleted:' || id, email = '', name = 'Deleted user', avatar_url = NULL WHERE id = ?").run(user.id);

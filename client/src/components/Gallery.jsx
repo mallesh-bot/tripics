@@ -47,7 +47,7 @@ function Tile({ item, width, height, selected, selectMode, onClick, onLongPress 
       onTouchStart={() => (timer.current = setTimeout(onLongPress, 450))}
       onTouchEnd={() => clearTimeout(timer.current)}
       onTouchMove={() => clearTimeout(timer.current)}
-      aria-label={`${item.kind} ${item.takenAt || ''}`}
+      aria-label={`${item.kind} ${item.takenAt || ''}${item.liked ? ', liked' : ''}`}
       aria-pressed={selectMode ? selected : undefined}
     >
       {pending || broken ? (
@@ -72,6 +72,7 @@ function Tile({ item, width, height, selected, selectMode, onClick, onLongPress 
           <Icon name="play" size={11} /> {duration(item.duration)}
         </span>
       )}
+      {item.liked && <Icon name="heart" size={18} className="liked tile-liked" />}
       {selectMode && (
         <span className="tile-check" aria-hidden="true">
           {selected && <Icon name="check" size={14} strokeWidth={3} />}
@@ -190,6 +191,22 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
       qc.invalidateQueries({ queryKey: ['trips'] });
       qc.invalidateQueries({ queryKey: ['trip', tripId] });
     } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  const refreshLiked = (refetchType) => {
+    for (const key of ['media', 'days']) qc.invalidateQueries({ queryKey: [key, tripId], predicate: (x) => x.queryKey[2]?.liked, refetchType });
+  };
+  async function toggleLike({ id, liked }) {
+    const mark = (v) =>
+      qc.setQueriesData({ queryKey: ['media', tripId] }, (d) => d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.map((i) => (i.id === id ? { ...i, liked: v } : i)) })) });
+    mark(!liked);
+    try {
+      await api(`/api/media/${id}/like`, { method: liked ? 'DELETE' : 'POST' });
+      refreshLiked('none'); // an unliked photo stays in the open viewer until it is closed
+    } catch (e) {
+      mark(liked);
       toast(e.message, 'error');
     }
   }
@@ -333,7 +350,11 @@ export default function Gallery({ tripId, role, userId, filters = {}, emptyTitle
             setViewerIndex(i);
             if (i > items.length - 10 && mediaQ.hasNextPage) mediaQ.fetchNextPage();
           }}
-          onClose={() => setViewerIndex(null)}
+          onClose={() => {
+            setViewerIndex(null);
+            if (clean.liked) refreshLiked('active');
+          }}
+          onLike={toggleLike}
           onDeleted={() => {
             refresh();
             if (items.length <= 1) setViewerIndex(null);

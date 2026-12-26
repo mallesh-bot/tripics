@@ -385,6 +385,22 @@ describe('uploads, gallery, downloads', () => {
     assert.notEqual(p2.data.items[0].id, p.data.items[0].id);
   });
 
+  test('likes are private to each person, and viewers can like', async () => {
+    const liked = async (c, path = 'media') => (await c.get(`/api/trips/${tripId}/${path}?liked=1`)).data;
+    for (let i = 0; i < 2; i++) assert.equal((await viewer.post(`/api/media/${ids.m1}/like`)).status, 200);
+    assert.deepEqual((await liked(viewer)).items.map((i) => [i.id, i.liked]), [[ids.m1, true]]);
+    assert.equal((await liked(viewer, 'days')).total, 1);
+    assert.equal((await liked(editor)).items.length, 0);
+    assert.ok((await editor.get(`/api/trips/${tripId}/media`)).data.items.every((i) => i.liked === false));
+    const day = (await liked(viewer)).items[0].day;
+    assert.equal((await editor.get(`/api/trips/${tripId}/download?day=${day}&liked=1`)).status, 404, 'a day download follows the filters');
+    const stranger = new Client();
+    await stranger.login('likes-stranger@test.dev', 'Stranger');
+    assert.equal((await stranger.post(`/api/media/${ids.m1}/like`)).status, 404);
+    assert.equal((await viewer.del(`/api/media/${ids.m1}/like`)).status, 200);
+    assert.equal((await liked(viewer)).items.length, 0);
+  });
+
   test('thumbnails and originals: exact bytes, Range support', async () => {
     const t = await viewer.get(`/api/media/${ids.m1}/thumb?size=400`);
     assert.equal(t.status, 200);
